@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-11-30T22:00 v5-21 -->
+<!-- build: 2026-12-01T07:30 v5-22 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -551,7 +551,7 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
           <input class="finput" id="tx-due" type="date"/>
         </div>
       </div>
-      <div class="frow">
+      <div class="frow" id="cat-section">
         <label class="flabel">Categoria</label>
         <div class="cat-grid" id="cat-grid"></div>
       </div>
@@ -2464,11 +2464,13 @@ function setTxType(t) {
   S.txType = t;
   document.getElementById('tsb-g').className = 'type-seg-btn' + (t==='gasto'?' sg':'');
   document.getElementById('tsb-r').className = 'type-seg-btn' + (t==='receita'?' sr':'');
-  document.getElementById('pay-section').style.display = t==='receita'?'none':'block';
-  document.getElementById('holerite-section').style.display = t==='receita'?'block':'none';
-  if(t==='receita') {
-    setTxCat('salário');
-  }
+  const isReceita = t === 'receita';
+  document.getElementById('pay-section').style.display = isReceita ? 'none' : 'block';
+  document.getElementById('cat-section').style.display = isReceita ? 'none' : 'block';
+  document.getElementById('holerite-section').style.display = isReceita ? 'block' : 'none';
+  // campo vencimento não faz sentido em receita
+  document.getElementById('due-wrapper').style.display = isReceita ? 'none' : 'flex';
+  if(isReceita) { S.txCat = 'salário'; }
 }
 function setTxCat(c) {
   S.txCat = c;
@@ -3972,6 +3974,31 @@ function renderBillCard(bill) {
 // ══ HOLERITE — Importação via IA ══════════════════════════════════════════
 let _holeriteData = null; // dados extraídos pela IA
 
+// Converte PDF → PNG base64 renderizando a 1ª página com pdf.js
+async function pdfToImageBase64(file) {
+  // Carrega pdf.js dinamicamente se ainda não carregado
+  if(!window.pdfjsLib) {
+    await new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+      s.onload = res; s.onerror = rej;
+      document.head.appendChild(s);
+    });
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  }
+  const ab = await file.arrayBuffer();
+  const pdf = await window.pdfjsLib.getDocument({data: ab}).promise;
+  const page = await pdf.getPage(1);
+  const viewport = page.getViewport({scale: 2.0}); // escala alta para melhor OCR
+  const canvas = document.createElement('canvas');
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+  await page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
+  const dataUrl = canvas.toDataURL('image/png');
+  return dataUrl.split(',')[1]; // só o base64
+}
+
 async function handleHoleriteFile(file) {
   if(!file) return;
   const zone = document.getElementById('hol-drop-zone');
@@ -3981,23 +4008,31 @@ async function handleHoleriteFile(file) {
   // Feedback visual
   zone.style.borderColor = 'var(--g)';
   zone.innerHTML = `<div style="font-size:22px">📄</div><div style="font-size:12px;color:var(--g);font-weight:600">${file.name}</div>`;
-  status.innerHTML = `<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)"><svg viewBox="0 0 24 24" fill="none" width="14" height="14"><path d="M21 12a9 9 0 11-6.219-8.56" stroke="currentColor" stroke-width="2" stroke-linecap="round" class="spin-anim"/></svg>Lendo holerite com IA...</div>`;
+  status.innerHTML = `<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)">⏳ Lendo holerite com IA...</div>`;
   preview.style.display = 'none';
   _holeriteData = null;
 
   try {
     let base64, mimeType;
     if(file.type === 'application/pdf') {
-      // PDF → converte para base64 direto
-      base64 = await new Promise((res, rej) => {
-        const r = new FileReader();
-        r.onload = e => res(e.target.result.split(',')[1]);
-        r.onerror = rej;
-        r.readAsDataURL(file);
-      });
-      mimeType = 'application/pdf';
+      // PDF → renderiza 1ª página como PNG para enviar à IA
+      status.innerHTML = `<div style="font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)">⏳ Convertendo PDF...</div>`;
+      try {
+        base64 = await pdfToImageBase64(file);
+        mimeType = 'image/png';
+      } catch(pdfErr) {
+        // Fallback: tenta enviar PDF bruto como base64 (alguns modelos aceitam)
+        base64 = await new Promise((res, rej) => {
+          const r = new FileReader();
+          r.onload = e => res(e.target.result.split(',')[1]);
+          r.onerror = rej;
+          r.readAsDataURL(file);
+        });
+        mimeType = 'image/jpeg'; // força como imagem para o proxy
+      }
+      status.innerHTML = `<div style="font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)">⏳ Analisando com IA...</div>`;
     } else {
-      // Imagem
+      // Imagem normal
       base64 = await new Promise((res, rej) => {
         const r = new FileReader();
         r.onload = e => res(e.target.result.split(',')[1]);
@@ -4152,29 +4187,35 @@ function importHolerite() {
   // 3. Descontos como gastos
   if(d.descontos?.length) {
     d.descontos.forEach(p => {
-      if(p.valor > 0) {
-        const lbl = p.descricao.toLowerCase();
-        const cat = lbl.includes('saúde') || lbl.includes('plano') || lbl.includes('med') ? 'saúde'
-                  : lbl.includes('inss') || lbl.includes('previdência') ? 'outras-receitas'
-                  : 'outras-receitas';
-        txs.unshift({
-          id: Date.now() + count++,
-          type: 'gasto',
-          amount: p.valor,
-          desc: p.descricao,
-          cat,
-          pay: 'pix',
-          date: isoToBR(today),
-          due: isoToBR(today),
-          emoji: '📋',
-          obs: `Desconto holerite${d.competencia ? ' ' + d.competencia : ''}`
-        });
-      }
+      if(!p.valor || p.valor <= 0) return;
+      const lbl = p.descricao.toLowerCase();
+      const cat = lbl.includes('saúde') || lbl.includes('plano') || lbl.includes('med') || lbl.includes('odonto')
+                    ? 'saúde'
+                : lbl.includes('inss') || lbl.includes('previdência') || lbl.includes('fgts') || lbl.includes('irrf') || lbl.includes('imposto')
+                    ? 'contas'
+                : 'outros';
+      txs.unshift({
+        id: Date.now() + count++,
+        type: 'gasto',
+        amount: p.valor,
+        desc: p.descricao,
+        cat,
+        pay: 'pix',
+        date: isoToBR(today),
+        due: isoToBR(today),
+        emoji: '📋',
+        obs: `Desconto holerite${d.competencia ? ' ' + d.competencia : ''}`
+      });
     });
   }
 
+  if(count === 0) {
+    showToast('⚠️ Nenhum valor encontrado no holerite.', 'err');
+    return;
+  }
   savePeriod(ym, txs);
   if(ym === S.period) { S.txs = txs; renderHome(); }
+  scheduleCloudSave();
   closeTxModal();
   clearHolerite();
   showToast(`✅ ${count} lançamento${count>1?'s':''} importado${count>1?'s':''}!`, 'ok');
@@ -4385,7 +4426,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-21';
+const C = 'cp-v5-22';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
