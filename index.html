@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-01T20:15 v5-29 -->
+<!-- build: 2026-12-01T20:25 v5-30 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -4064,21 +4064,27 @@ async function handleHoleriteFile(file) {
 
   try {
     // 1. OCR local — extrai texto sem enviar imagem para servidor
-    setStatus('⏳ Carregando leitor (1ª vez pode demorar ~20s)...');
-    await loadTesseract();
-    setStatus('⏳ Lendo texto do arquivo...');
-    const canvas = await fileToCanvas(file);
-    // Tesseract 5.x API
-    const worker = await Tesseract.createWorker('por');
-    const { data: { text: ocrText } } = await worker.recognize(canvas);
-    await worker.terminate();
-
-    if(!ocrText || ocrText.trim().length < 30) {
-      setErr('⚠️ Não consegui extrair texto. Tente uma foto mais nítida.');
+    setStatus('⏳ Carregando leitor (1ª vez ~20s)...');
+    let ocrText = '';
+    try {
+      await loadTesseract();
+      setStatus('⏳ Lendo texto...');
+      const canvas = await fileToCanvas(file);
+      const worker = await Tesseract.createWorker('por');
+      const result = await worker.recognize(canvas);
+      await worker.terminate();
+      ocrText = result?.data?.text || '';
+    } catch(ocrErr) {
+      setErr(`❌ Erro ao ler arquivo: ${ocrErr.message||ocrErr}. Tente uma imagem mais nítida.`);
       return;
     }
 
-    // 2. Envia só texto para IA (funciona com qualquer modelo)
+    if(ocrText.trim().length < 20) {
+      setErr('⚠️ Não consegui extrair texto. Tente foto mais nítida ou outro arquivo.');
+      return;
+    }
+
+    // 2. Envia só texto para IA
     setStatus('⏳ Analisando com IA...');
     const prompt = `Holerite em texto (OCR):\n\n${ocrText.slice(0,3000)}\n\nExtraia e responda APENAS em JSON válido sem markdown:\n{"empresa":"","competencia":"MM/AAAA","salarioBruto":0.00,"salarioLiquido":0.00,"descontos":[{"descricao":"","valor":0.00}]}\nRegras: salarioBruto=total proventos, salarioLiquido=valor líquido final, descontos=itens que reduzem (INSS,IRRF,plano saúde). Valores numéricos sem R$.`;
 
@@ -4454,7 +4460,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-29';
+const C = 'cp-v5-30';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
@@ -4484,7 +4490,8 @@ self.addEventListener('fetch', e => {
   const url = e.request.url;
   if(url.includes('generativelanguage') || url.includes('openrouter.ai') ||
      url.includes('fonts') || url.includes('firebase') || url.includes('gstatic') ||
-     url.includes('firestore') || url.includes('googleapis')) return;
+     url.includes('firestore') || url.includes('googleapis') ||
+     url.includes('workers.dev') || url.includes('cdnjs') || url.includes('jsdelivr')) return;
 
   // Estratégia NETWORK-FIRST: sempre busca versão mais nova da rede
   // Só usa cache se estiver offline
