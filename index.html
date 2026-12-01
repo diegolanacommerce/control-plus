@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-11-17T17:30 v5-19 -->
+<!-- build: 2026-11-30T22:00 v5-21 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -578,6 +578,34 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
       <div class="frow">
         <label class="flabel">Observação (opcional)</label>
         <input class="finput" id="tx-obs" type="text" placeholder="Ex: parcelado, recorrente..."/>
+      </div>
+
+      <!-- PAINEL HOLERITE — visível só em Receita -->
+      <div id="holerite-section" style="display:none">
+        <div style="height:1px;background:var(--brd);margin:4px 0 12px"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+          <label class="flabel" style="margin:0">📄 Importar Holerite</label>
+          <span style="font-size:10px;color:var(--txf)">IA lê e preenche tudo</span>
+        </div>
+        <!-- Drop zone -->
+        <div id="hol-drop-zone" onclick="document.getElementById('hol-file-inp').click()"
+             style="border:2px dashed var(--brd);border-radius:var(--radm);padding:16px 12px;text-align:center;cursor:pointer;background:var(--surf2);transition:border-color .2s">
+          <div style="font-size:22px;margin-bottom:4px">📎</div>
+          <div style="font-size:13px;font-weight:600;color:var(--txm)">Toque para selecionar</div>
+          <div style="font-size:11px;color:var(--txf);margin-top:2px">Foto, PDF ou imagem do holerite</div>
+          <input type="file" id="hol-file-inp" accept="image/*,application/pdf" style="display:none" onchange="handleHoleriteFile(this.files[0])"/>
+        </div>
+        <!-- Status IA -->
+        <div id="hol-ai-status" style="margin-top:8px"></div>
+        <!-- Preview dos dados extraídos -->
+        <div id="hol-preview" style="display:none;margin-top:10px;background:var(--surf2);border:1.5px solid var(--brd);border-radius:var(--radm);padding:12px;font-size:13px">
+          <div style="font-weight:700;color:var(--tx);margin-bottom:8px">📋 Dados extraídos</div>
+          <div id="hol-preview-body"></div>
+          <div style="display:flex;gap:8px;margin-top:12px">
+            <button onclick="importHolerite()" style="flex:1;background:var(--g);color:#fff;border:none;padding:10px;border-radius:var(--radm);font-size:13px;font-weight:700;cursor:pointer">✅ Importar tudo</button>
+            <button onclick="clearHolerite()" style="background:var(--surf);color:var(--txm);border:1.5px solid var(--brd);padding:10px 14px;border-radius:var(--radm);font-size:13px;cursor:pointer">✕</button>
+          </div>
+        </div>
       </div>
     </div>
     <div class="modal-footer">
@@ -2437,6 +2465,7 @@ function setTxType(t) {
   document.getElementById('tsb-g').className = 'type-seg-btn' + (t==='gasto'?' sg':'');
   document.getElementById('tsb-r').className = 'type-seg-btn' + (t==='receita'?' sr':'');
   document.getElementById('pay-section').style.display = t==='receita'?'none':'block';
+  document.getElementById('holerite-section').style.display = t==='receita'?'block':'none';
   if(t==='receita') {
     setTxCat('salário');
   }
@@ -3940,6 +3969,218 @@ function renderBillCard(bill) {
   </div>`;
 }
 
+// ══ HOLERITE — Importação via IA ══════════════════════════════════════════
+let _holeriteData = null; // dados extraídos pela IA
+
+async function handleHoleriteFile(file) {
+  if(!file) return;
+  const zone = document.getElementById('hol-drop-zone');
+  const status = document.getElementById('hol-ai-status');
+  const preview = document.getElementById('hol-preview');
+
+  // Feedback visual
+  zone.style.borderColor = 'var(--g)';
+  zone.innerHTML = `<div style="font-size:22px">📄</div><div style="font-size:12px;color:var(--g);font-weight:600">${file.name}</div>`;
+  status.innerHTML = `<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)"><svg viewBox="0 0 24 24" fill="none" width="14" height="14"><path d="M21 12a9 9 0 11-6.219-8.56" stroke="currentColor" stroke-width="2" stroke-linecap="round" class="spin-anim"/></svg>Lendo holerite com IA...</div>`;
+  preview.style.display = 'none';
+  _holeriteData = null;
+
+  try {
+    let base64, mimeType;
+    if(file.type === 'application/pdf') {
+      // PDF → converte para base64 direto
+      base64 = await new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = e => res(e.target.result.split(',')[1]);
+        r.onerror = rej;
+        r.readAsDataURL(file);
+      });
+      mimeType = 'application/pdf';
+    } else {
+      // Imagem
+      base64 = await new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = e => res(e.target.result.split(',')[1]);
+        r.onerror = rej;
+        r.readAsDataURL(file);
+      });
+      mimeType = file.type || 'image/jpeg';
+    }
+
+    const prompt = `Analise este holerite/contracheque e extraia TODOS os dados. Responda APENAS em JSON válido, sem markdown:
+{
+  "empresa": "nome da empresa",
+  "funcionario": "nome do funcionário",
+  "competencia": "mês/ano ex: 11/2026",
+  "salarioBruto": 0.00,
+  "salarioLiquido": 0.00,
+  "descontos": [
+    {"descricao": "INSS", "valor": 0.00},
+    {"descricao": "IRRF", "valor": 0.00}
+  ],
+  "proventos": [
+    {"descricao": "Salário Base", "valor": 0.00},
+    {"descricao": "Horas Extras", "valor": 0.00}
+  ]
+}
+Inclua TODOS os descontos e proventos encontrados. Se não encontrar algum campo, use null.`;
+
+    const payload = {
+      system_instruction: { parts: [{ text: 'Você é um especialista em folha de pagamento. Extraia dados de holerites com precisão.' }] },
+      contents: [{ role: 'user', parts: [
+        { inline_data: { mime_type: mimeType, data: base64 } },
+        { text: prompt }
+      ]}],
+      generationConfig: { maxOutputTokens: 800 }
+    };
+
+    const data = await geminiRequest(null, payload);
+    const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+
+    let extracted = null;
+    try {
+      const match = text.match(/\{[\s\S]*\}/);
+      if(match) extracted = JSON.parse(match[0]);
+    } catch(e) {}
+
+    if(!extracted || !extracted.salarioLiquido) {
+      status.innerHTML = `<div style="font-size:12px;color:var(--r);padding:8px 10px;background:rgba(255,90,90,.08);border-radius:var(--rads);border:1px solid rgba(255,90,90,.2)">⚠️ Não consegui ler o holerite. Tente uma foto mais nítida.</div>`;
+      return;
+    }
+
+    _holeriteData = extracted;
+    renderHoleritePreview(extracted);
+    status.innerHTML = `<div style="font-size:12px;color:var(--g);padding:6px 10px;background:rgba(29,158,117,.08);border-radius:var(--rads);border:1px solid rgba(29,158,117,.2)">✅ Dados extraídos! Revise e clique em <b>Importar tudo</b>.</div>`;
+
+  } catch(e) {
+    status.innerHTML = `<div style="font-size:12px;color:var(--r);padding:8px 10px;background:rgba(255,90,90,.08);border-radius:var(--rads)">❌ Erro: ${e.message}. Tente novamente.</div>`;
+  }
+}
+
+function renderHoleritePreview(d) {
+  const preview = document.getElementById('hol-preview');
+  const body = document.getElementById('hol-preview-body');
+  const fmt = v => v != null ? 'R$ ' + Number(v).toFixed(2).replace('.', ',') : '—';
+
+  let html = '';
+  if(d.empresa) html += `<div style="font-size:11px;color:var(--txf);margin-bottom:6px">${d.empresa}${d.competencia ? ' · ' + d.competencia : ''}</div>`;
+
+  // Proventos
+  if(d.proventos?.length) {
+    html += `<div style="font-size:11px;font-weight:700;color:var(--g);text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px">Proventos</div>`;
+    d.proventos.forEach(p => {
+      html += `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">${p.descricao}</span><span style="color:var(--g);font-weight:600">${fmt(p.valor)}</span></div>`;
+    });
+  }
+  // Descontos
+  if(d.descontos?.length) {
+    html += `<div style="font-size:11px;font-weight:700;color:var(--r);text-transform:uppercase;letter-spacing:.5px;margin:8px 0 4px">Descontos</div>`;
+    d.descontos.forEach(p => {
+      html += `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">${p.descricao}</span><span style="color:var(--r);font-weight:600">- ${fmt(p.valor)}</span></div>`;
+    });
+  }
+  // Totais
+  html += `<div style="margin-top:10px;padding-top:8px;border-top:2px solid var(--brd)">`;
+  if(d.salarioBruto) html += `<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span style="color:var(--txm)">Salário Bruto</span><span style="font-weight:700">${fmt(d.salarioBruto)}</span></div>`;
+  html += `<div style="display:flex;justify-content:space-between;font-size:14px"><span style="color:var(--tx);font-weight:700">Salário Líquido</span><span style="color:var(--g);font-weight:800">${fmt(d.salarioLiquido)}</span></div>`;
+  html += `</div>`;
+
+  body.innerHTML = html;
+  preview.style.display = 'block';
+}
+
+function clearHolerite() {
+  _holeriteData = null;
+  document.getElementById('hol-preview').style.display = 'none';
+  document.getElementById('hol-ai-status').innerHTML = '';
+  const zone = document.getElementById('hol-drop-zone');
+  zone.style.borderColor = '';
+  zone.innerHTML = `<div style="font-size:22px;margin-bottom:4px">📎</div><div style="font-size:13px;font-weight:600;color:var(--txm)">Toque para selecionar</div><div style="font-size:11px;color:var(--txf);margin-top:2px">Foto, PDF ou imagem do holerite</div><input type="file" id="hol-file-inp" accept="image/*,application/pdf" style="display:none" onchange="handleHoleriteFile(this.files[0])"/>`;
+}
+
+function importHolerite() {
+  if(!_holeriteData) return;
+  const d = _holeriteData;
+  const today = todayISO();
+  // Determina período pelo campo competência do holerite
+  let ym = S.period;
+  if(d.competencia) {
+    const parts = d.competencia.match(/(\d{1,2})[\/\-](\d{4})/);
+    if(parts) ym = `${parts[2]}-${String(parts[1]).padStart(2,'0')}`;
+  }
+  const txs = loadPeriod(ym);
+  let count = 0;
+
+  // 1. Receita: salário líquido
+  if(d.salarioLiquido > 0) {
+    txs.unshift({
+      id: Date.now() + count++,
+      type: 'receita',
+      amount: d.salarioLiquido,
+      desc: d.empresa ? `Salário — ${d.empresa}` : 'Salário Líquido',
+      cat: 'salário',
+      pay: 'pix',
+      date: isoToBR(today),
+      due: isoToBR(today),
+      emoji: '💼',
+      obs: d.competencia ? `Competência ${d.competencia}` : ''
+    });
+  }
+
+  // 2. Proventos extras (além do salário base)
+  if(d.proventos?.length) {
+    d.proventos.forEach(p => {
+      const lbl = p.descricao.toLowerCase();
+      if(lbl.includes('salário') || lbl.includes('salario') || lbl.includes('base')) return; // já incluído no líquido
+      if(p.valor > 0) {
+        txs.unshift({
+          id: Date.now() + count++,
+          type: 'receita',
+          amount: p.valor,
+          desc: p.descricao,
+          cat: 'outras-receitas',
+          pay: 'pix',
+          date: isoToBR(today),
+          due: isoToBR(today),
+          emoji: '💵',
+          obs: `Holerite${d.competencia ? ' ' + d.competencia : ''}`
+        });
+      }
+    });
+  }
+
+  // 3. Descontos como gastos
+  if(d.descontos?.length) {
+    d.descontos.forEach(p => {
+      if(p.valor > 0) {
+        const lbl = p.descricao.toLowerCase();
+        const cat = lbl.includes('saúde') || lbl.includes('plano') || lbl.includes('med') ? 'saúde'
+                  : lbl.includes('inss') || lbl.includes('previdência') ? 'outras-receitas'
+                  : 'outras-receitas';
+        txs.unshift({
+          id: Date.now() + count++,
+          type: 'gasto',
+          amount: p.valor,
+          desc: p.descricao,
+          cat,
+          pay: 'pix',
+          date: isoToBR(today),
+          due: isoToBR(today),
+          emoji: '📋',
+          obs: `Desconto holerite${d.competencia ? ' ' + d.competencia : ''}`
+        });
+      }
+    });
+  }
+
+  savePeriod(ym, txs);
+  if(ym === S.period) { S.txs = txs; renderHome(); }
+  closeTxModal();
+  clearHolerite();
+  showToast(`✅ ${count} lançamento${count>1?'s':''} importado${count>1?'s':''}!`, 'ok');
+}
+// ════════════════════════════════════════════════════════════════════════════
+
 function updateBillsBadge() {
   const bills = getBills();
   const urgent = bills.filter(b => !b.paid && ['overdue','due-soon'].includes(getBillStatus(b)));
@@ -4144,7 +4385,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-19';
+const C = 'cp-v5-21';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
