@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-01T07:30 v5-22 -->
+<!-- build: 2026-12-01T07:45 v5-23 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -587,13 +587,16 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
           <label class="flabel" style="margin:0">📄 Importar Holerite</label>
           <span style="font-size:10px;color:var(--txf)">IA lê e preenche tudo</span>
         </div>
-        <!-- Drop zone -->
-        <div id="hol-drop-zone" onclick="document.getElementById('hol-file-inp').click()"
+        <!-- Input file FORA do drop zone — nunca é recriado -->
+        <input type="file" id="hol-file-inp" accept="image/*,application/pdf" style="display:none"/>
+        <!-- Drop zone — apenas visual, clique abre o input acima -->
+        <div id="hol-drop-zone"
              style="border:2px dashed var(--brd);border-radius:var(--radm);padding:16px 12px;text-align:center;cursor:pointer;background:var(--surf2);transition:border-color .2s">
-          <div style="font-size:22px;margin-bottom:4px">📎</div>
-          <div style="font-size:13px;font-weight:600;color:var(--txm)">Toque para selecionar</div>
-          <div style="font-size:11px;color:var(--txf);margin-top:2px">Foto, PDF ou imagem do holerite</div>
-          <input type="file" id="hol-file-inp" accept="image/*,application/pdf" style="display:none" onchange="handleHoleriteFile(this.files[0])"/>
+          <div id="hol-drop-inner">
+            <div style="font-size:22px;margin-bottom:4px">📎</div>
+            <div style="font-size:13px;font-weight:600;color:var(--txm)">Toque para selecionar</div>
+            <div style="font-size:11px;color:var(--txf);margin-top:2px">Foto, PDF ou imagem do holerite</div>
+          </div>
         </div>
         <!-- Status IA -->
         <div id="hol-ai-status" style="margin-top:8px"></div>
@@ -2392,6 +2395,7 @@ function buildCatGrid() {
   ).join('');
 }
 buildCatGrid();
+initHolerite(); // registra listeners do holerite uma única vez
 
 // ══ TX MODAL ══
 function openNewTx(type) {
@@ -3974,6 +3978,22 @@ function renderBillCard(bill) {
 // ══ HOLERITE — Importação via IA ══════════════════════════════════════════
 let _holeriteData = null; // dados extraídos pela IA
 
+// Inicializa listeners do holerite — chamado UMA vez após o DOM estar pronto
+function initHolerite() {
+  const inp = document.getElementById('hol-file-inp');
+  const zone = document.getElementById('hol-drop-zone');
+  if(!inp || !zone) return;
+  // Clique no drop zone abre o seletor de arquivo
+  zone.addEventListener('click', () => {
+    inp.value = ''; // reseta para permitir selecionar o mesmo arquivo novamente
+    inp.click();
+  });
+  // Quando arquivo selecionado
+  inp.addEventListener('change', () => {
+    if(inp.files && inp.files[0]) handleHoleriteFile(inp.files[0]);
+  });
+}
+
 // Converte PDF → PNG base64 renderizando a 1ª página com pdf.js
 async function pdfToImageBase64(file) {
   // Carrega pdf.js dinamicamente se ainda não carregado
@@ -4005,9 +4025,10 @@ async function handleHoleriteFile(file) {
   const status = document.getElementById('hol-ai-status');
   const preview = document.getElementById('hol-preview');
 
-  // Feedback visual
+  // Feedback visual — atualiza apenas o inner, sem destruir o input
   zone.style.borderColor = 'var(--g)';
-  zone.innerHTML = `<div style="font-size:22px">📄</div><div style="font-size:12px;color:var(--g);font-weight:600">${file.name}</div>`;
+  document.getElementById('hol-drop-inner').innerHTML =
+    `<div style="font-size:22px">📄</div><div style="font-size:12px;color:var(--g);font-weight:600">${file.name}</div>`;
   status.innerHTML = `<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)">⏳ Lendo holerite com IA...</div>`;
   preview.style.display = 'none';
   _holeriteData = null;
@@ -4128,9 +4149,16 @@ function clearHolerite() {
   _holeriteData = null;
   document.getElementById('hol-preview').style.display = 'none';
   document.getElementById('hol-ai-status').innerHTML = '';
+  // Reseta visual do drop zone SEM recriar o input
   const zone = document.getElementById('hol-drop-zone');
   zone.style.borderColor = '';
-  zone.innerHTML = `<div style="font-size:22px;margin-bottom:4px">📎</div><div style="font-size:13px;font-weight:600;color:var(--txm)">Toque para selecionar</div><div style="font-size:11px;color:var(--txf);margin-top:2px">Foto, PDF ou imagem do holerite</div><input type="file" id="hol-file-inp" accept="image/*,application/pdf" style="display:none" onchange="handleHoleriteFile(this.files[0])"/>`;
+  document.getElementById('hol-drop-inner').innerHTML = `
+    <div style="font-size:22px;margin-bottom:4px">📎</div>
+    <div style="font-size:13px;font-weight:600;color:var(--txm)">Toque para selecionar</div>
+    <div style="font-size:11px;color:var(--txf);margin-top:2px">Foto, PDF ou imagem do holerite</div>`;
+  // Reseta o input para permitir selecionar novamente
+  const inp = document.getElementById('hol-file-inp');
+  if(inp) inp.value = '';
 }
 
 function importHolerite() {
@@ -4426,7 +4454,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-22';
+const C = 'cp-v5-23';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
