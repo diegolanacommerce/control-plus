@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-01T20:25 v5-30 -->
+<!-- build: 2026-12-01T20:40 v5-31 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -774,6 +774,17 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
         <button onclick="setBorderRadius('10px','14px','20px')" id="radius-md-btn" style="flex:1;padding:9px;border-radius:10px;border:1.5px solid var(--brd);background:var(--surf2);cursor:pointer;font-size:12px;font-weight:600;color:var(--tx)">Suave</button>
         <button onclick="setBorderRadius('16px','20px','28px')" id="radius-round-btn" style="flex:1;padding:9px;border-radius:16px;border:1.5px solid var(--brd);background:var(--surf2);cursor:pointer;font-size:12px;font-weight:600;color:var(--tx)">Arredondado</button>
       </div>
+    </div>
+
+    <!-- CHAVE GEMINI -->
+    <div style="margin-bottom:20px;padding:12px;background:var(--surf2);border-radius:var(--radm);border:1px solid var(--brd)">
+      <div style="font-size:13px;font-weight:700;color:var(--tx);margin-bottom:4px">🤖 Chave Gemini (opcional)</div>
+      <div style="font-size:11px;color:var(--txf);margin-bottom:8px">Garante disponibilidade da IA mesmo quando o serviço principal está sobrecarregado. Obtenha grátis em <a href="https://aistudio.google.com/apikey" target="_blank" style="color:var(--g)">aistudio.google.com</a></div>
+      <div style="display:flex;gap:8px">
+        <input id="settings-gemini-key" class="finput" type="password" placeholder="AIzaSy..." style="flex:1;font-size:12px;padding:8px 10px"/>
+        <button onclick="saveGeminiKey()" style="background:var(--g);color:#fff;border:none;padding:8px 14px;border-radius:var(--radm);font-size:12px;font-weight:700;cursor:pointer">Salvar</button>
+      </div>
+      <div id="gemini-key-status" style="font-size:11px;margin-top:6px;color:var(--txf)"></div>
     </div>
 
     <!-- RESET -->
@@ -1843,8 +1854,29 @@ const THEME_PRESETS = [
   {name:'Amarelo', color:'#EAB308'},
 ];
 
+function saveGeminiKey() {
+  const val = document.getElementById('settings-gemini-key').value.trim();
+  const st = document.getElementById('gemini-key-status');
+  if(val) {
+    localStorage.setItem('cp_gemini_key', val);
+    st.textContent = '✅ Chave salva! Usada como fallback da IA.';
+    st.style.color = 'var(--g)';
+  } else {
+    localStorage.removeItem('cp_gemini_key');
+    st.textContent = 'Chave removida.';
+    st.style.color = 'var(--txf)';
+  }
+}
+
 function openSettings() {
   document.getElementById('settings-ov').classList.remove('hidden');
+  // Carrega chave Gemini se existir
+  const k = localStorage.getItem('cp_gemini_key');
+  const inp = document.getElementById('settings-gemini-key');
+  const st = document.getElementById('gemini-key-status');
+  if(inp) inp.value = k || '';
+  if(st) st.textContent = k ? '✅ Chave configurada como fallback.' : '';
+  if(st && k) st.style.color = 'var(--g)';
   renderSettingsUI();
 }
 function closeSettings() {
@@ -2909,26 +2941,45 @@ function openAIRespToGemini(data) {
 }
 
 async function aiRequest(key, payload, opts={}) {
-  // Chama o proxy Cloudflare — a chave fica segura no servidor
+  // 1. Tenta Worker (proxy Cloudflare)
+  let workerFailed = false;
   try {
     const body = geminiPayloadToOpenAI(payload);
     const r = await fetch(AI_PROXY_URL, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-App-Token': 'controlplus-app'
-      },
+      headers: {'Content-Type':'application/json','X-App-Token':'controlplus-app'},
       body: JSON.stringify(body)
     });
-    if(!r.ok) {
-      const errText = await r.text().catch(()=>'');
-      return {error:{message:`Proxy erro ${r.status}: ${errText.slice(0,200)||'indisponível'}`}};
+    if(r.ok) {
+      const d = await r.json();
+      // Se Worker retornou erro de serviço (não de autenticação), tenta fallback
+      const em = (d?.error?.message||'').toLowerCase();
+      if(!d.error || (!em.includes('indispon') && !em.includes('overload') && !em.includes('demand'))) {
+        return openAIRespToGemini(d);
+      }
     }
-    const d = await r.json();
-    return openAIRespToGemini(d);
-  } catch(e) {
-    return {error:{message:`IA indisponível: ${e.message||'erro de conexão'}`}};
+    workerFailed = true;
+  } catch(e) { workerFailed = true; }
+
+  // 2. Fallback: chave Gemini própria (se configurada)
+  const geminiKey = localStorage.getItem('cp_gemini_key');
+  if(geminiKey) {
+    try {
+      const model = 'gemini-2.0-flash-lite';
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
+      const r2 = await fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(payload)
+      });
+      const d2 = await r2.json();
+      return d2;
+    } catch(e2) {}
   }
+
+  return {error:{message: workerFailed
+    ? 'Serviço de IA temporariamente indisponível. Configure uma chave Gemini própria em Configurações para garantir disponibilidade.'
+    : 'IA indisponível. Tente novamente.'}};
 }
 // alias para compatibilidade
 const geminiRequest = (key, payload) => aiRequest(key, payload);
@@ -4460,7 +4511,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-30';
+const C = 'cp-v5-31';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
