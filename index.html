@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-01T08:35 v5-28 -->
+<!-- build: 2026-12-01T07:45 v5-23 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -2908,7 +2908,7 @@ function openAIRespToGemini(data) {
   return {candidates:[{content:{parts:[{text}]}}]};
 }
 
-async function aiRequest(key, payload, opts={}) {
+async function aiRequest(key, payload) {
   // Chama o proxy Cloudflare — a chave fica segura no servidor
   try {
     const body = geminiPayloadToOpenAI(payload);
@@ -2922,9 +2922,10 @@ async function aiRequest(key, payload, opts={}) {
     });
     if(!r.ok) {
       const errText = await r.text().catch(()=>'');
-      return {error:{message:`Proxy erro ${r.status}: ${errText.slice(0,200)||'indisponível'}`}};
+      return {error:{message:`Proxy erro ${r.status}: ${errText||'indisponível'}`}};
     }
     const d = await r.json();
+    if(d.error) return openAIRespToGemini(d);
     return openAIRespToGemini(d);
   } catch(e) {
     return {error:{message:`IA indisponível: ${e.message||'erro de conexão'}`}};
@@ -3993,58 +3994,29 @@ function initHolerite() {
   });
 }
 
-// Carrega Tesseract.js para OCR local (sem enviar imagem para servidor)
-async function loadTesseract() {
-  if(window.Tesseract) return;
-  await new Promise((res, rej) => {
-    const s = document.createElement('script');
-    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/tesseract.js/5.1.0/tesseract.min.js';
-    s.onload = res; s.onerror = rej;
-    document.head.appendChild(s);
-  });
-}
-
-// Converte arquivo (PDF ou imagem) em canvas para OCR
-async function fileToCanvas(file) {
-  if(file.type === 'application/pdf') {
-    // PDF via pdf.js
-    if(!window.pdfjsLib) {
-      await new Promise((res, rej) => {
-        const s = document.createElement('script');
-        s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
-        s.onload = res; s.onerror = rej;
-        document.head.appendChild(s);
-      });
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-    }
-    const ab = await file.arrayBuffer();
-    const pdf = await window.pdfjsLib.getDocument({data: ab}).promise;
-    const page = await pdf.getPage(1);
-    const vp = page.getViewport({scale: 2.0});
-    const canvas = document.createElement('canvas');
-    canvas.width = vp.width; canvas.height = vp.height;
-    await page.render({canvasContext: canvas.getContext('2d'), viewport: vp}).promise;
-    return canvas;
-  } else {
-    // Imagem
-    const dataUrl = await new Promise((res, rej) => {
-      const r = new FileReader();
-      r.onload = e => res(e.target.result);
-      r.onerror = rej;
-      r.readAsDataURL(file);
+// Converte PDF → PNG base64 renderizando a 1ª página com pdf.js
+async function pdfToImageBase64(file) {
+  // Carrega pdf.js dinamicamente se ainda não carregado
+  if(!window.pdfjsLib) {
+    await new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+      s.onload = res; s.onerror = rej;
+      document.head.appendChild(s);
     });
-    return new Promise(res => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width; canvas.height = img.height;
-        canvas.getContext('2d').drawImage(img, 0, 0);
-        res(canvas);
-      };
-      img.src = dataUrl;
-    });
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
   }
+  const ab = await file.arrayBuffer();
+  const pdf = await window.pdfjsLib.getDocument({data: ab}).promise;
+  const page = await pdf.getPage(1);
+  const viewport = page.getViewport({scale: 2.0}); // escala alta para melhor OCR
+  const canvas = document.createElement('canvas');
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+  await page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
+  const dataUrl = canvas.toDataURL('image/png');
+  return dataUrl.split(',')[1]; // só o base64
 }
 
 async function handleHoleriteFile(file) {
@@ -4053,71 +4025,82 @@ async function handleHoleriteFile(file) {
   const status = document.getElementById('hol-ai-status');
   const preview = document.getElementById('hol-preview');
 
+  // Feedback visual — atualiza apenas o inner, sem destruir o input
   zone.style.borderColor = 'var(--g)';
   document.getElementById('hol-drop-inner').innerHTML =
     `<div style="font-size:22px">📄</div><div style="font-size:12px;color:var(--g);font-weight:600">${file.name}</div>`;
+  status.innerHTML = `<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)">⏳ Lendo holerite com IA...</div>`;
   preview.style.display = 'none';
   _holeriteData = null;
 
-  const setStatus = msg => { status.innerHTML = `<div style="font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)">${msg}</div>`; };
-  const setErr = msg => { status.innerHTML = `<div style="font-size:12px;color:var(--r);padding:8px 10px;background:rgba(255,90,90,.08);border-radius:var(--rads);border:1px solid rgba(255,90,90,.2)">${msg}</div>`; };
-
   try {
-    // 1. OCR local — extrai texto sem enviar imagem para servidor
-    setStatus('⏳ Carregando leitor...');
-    await loadTesseract();
-    setStatus('⏳ Lendo texto do arquivo...');
-    const canvas = await fileToCanvas(file);
-    const { data: { text: ocrText } } = await Tesseract.recognize(canvas, 'por');
-
-    if(!ocrText || ocrText.trim().length < 30) {
-      setErr('⚠️ Não consegui extrair texto. Tente uma foto mais nítida.');
-      return;
+    let base64, mimeType;
+    if(file.type === 'application/pdf') {
+      // PDF → renderiza 1ª página como PNG para enviar à IA
+      status.innerHTML = `<div style="font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)">⏳ Convertendo PDF...</div>`;
+      try {
+        base64 = await pdfToImageBase64(file);
+        mimeType = 'image/png';
+      } catch(pdfErr) {
+        // Fallback: tenta enviar PDF bruto como base64 (alguns modelos aceitam)
+        base64 = await new Promise((res, rej) => {
+          const r = new FileReader();
+          r.onload = e => res(e.target.result.split(',')[1]);
+          r.onerror = rej;
+          r.readAsDataURL(file);
+        });
+        mimeType = 'image/jpeg'; // força como imagem para o proxy
+      }
+      status.innerHTML = `<div style="font-size:12px;color:var(--txm);padding:8px 10px;background:var(--surf2);border-radius:var(--rads)">⏳ Analisando com IA...</div>`;
+    } else {
+      // Imagem normal
+      base64 = await new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = e => res(e.target.result.split(',')[1]);
+        r.onerror = rej;
+        r.readAsDataURL(file);
+      });
+      mimeType = file.type || 'image/jpeg';
     }
 
-    // 2. Envia só texto para IA (funciona com qualquer modelo)
-    setStatus('⏳ Analisando com IA...');
-    const prompt = `Holerite em texto (OCR):\n\n${ocrText.slice(0,3000)}\n\nExtraia e responda APENAS em JSON válido sem markdown:\n{"empresa":"","competencia":"MM/AAAA","salarioBruto":0.00,"salarioLiquido":0.00,"descontos":[{"descricao":"","valor":0.00}]}\nRegras: salarioBruto=total proventos, salarioLiquido=valor líquido final, descontos=itens que reduzem (INSS,IRRF,plano saúde). Valores numéricos sem R$.`;
+    const prompt = `Analise este holerite/contracheque e extraia TODOS os dados. Responda APENAS em JSON válido, sem markdown:
+{
+  "empresa": "nome da empresa",
+  "funcionario": "nome do funcionário",
+  "competencia": "mês/ano ex: 11/2026",
+  "salarioBruto": 0.00,
+  "salarioLiquido": 0.00,
+  "descontos": [
+    {"descricao": "INSS", "valor": 0.00},
+    {"descricao": "IRRF", "valor": 0.00}
+  ],
+  "proventos": [
+    {"descricao": "Salário Base", "valor": 0.00},
+    {"descricao": "Horas Extras", "valor": 0.00}
+  ]
+}
+Inclua TODOS os descontos e proventos encontrados. Se não encontrar algum campo, use null.`;
 
     const payload = {
-      system_instruction: { parts: [{ text: 'Especialista em folha de pagamento. Responda SOMENTE JSON válido.' }] },
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { maxOutputTokens: 600 }
+      system_instruction: { parts: [{ text: 'Você é um especialista em folha de pagamento. Extraia dados de holerites com precisão.' }] },
+      contents: [{ role: 'user', parts: [
+        { inline_data: { mime_type: mimeType, data: base64 } },
+        { text: prompt }
+      ]}],
+      generationConfig: { maxOutputTokens: 800 }
     };
 
     const data = await geminiRequest(null, payload);
-
-    if(data?.error) { setErr(`❌ IA indisponível: ${data.error.message||'erro'}`); return; }
     const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
-    if(!text) { setErr('❌ IA não retornou dados. Tente novamente.'); return; }
 
     let extracted = null;
     try {
       const match = text.match(/\{[\s\S]*\}/);
-      if(match) {
-        const raw = JSON.parse(match[0]);
-        // Normaliza chaves (IA pode usar snake_case ou variações)
-        const num = v => { const n = parseFloat(String(v||0).replace(',','.')); return isNaN(n)?0:n; };
-        extracted = {
-          empresa: raw.empresa || raw.company || '',
-          competencia: raw.competencia || raw.periodo || raw.period || '',
-          salarioBruto: num(raw.salarioBruto || raw.salario_bruto || raw.bruto || raw.gross || 0),
-          salarioLiquido: num(raw.salarioLiquido || raw.salario_liquido || raw.liquido || raw.net || raw.valor_liquido || 0),
-          descontos: (raw.descontos || raw.deductions || raw.descounts || []).filter(d=>d&&num(d.valor||d.value)>0).map(d=>({
-            descricao: d.descricao || d.description || d.nome || d.name || '',
-            valor: num(d.valor || d.value || 0)
-          }))
-        };
-      }
-    } catch(e) { extracted = null; }
+      if(match) extracted = JSON.parse(match[0]);
+    } catch(e) {}
 
-    // Se não extraiu líquido mas extraiu bruto, usa bruto como líquido
-    if(extracted && !extracted.salarioLiquido && extracted.salarioBruto) {
-      extracted.salarioLiquido = extracted.salarioBruto;
-    }
-
-    if(!extracted || (!extracted.salarioLiquido && !extracted.salarioBruto)) {
-      setErr(`⚠️ Não identifiquei os valores. Resposta: <small>${text.slice(0,150)}</small>`);
+    if(!extracted || !extracted.salarioLiquido) {
+      status.innerHTML = `<div style="font-size:12px;color:var(--r);padding:8px 10px;background:rgba(255,90,90,.08);border-radius:var(--rads);border:1px solid rgba(255,90,90,.2)">⚠️ Não consegui ler o holerite. Tente uma foto mais nítida.</div>`;
       return;
     }
 
@@ -4126,7 +4109,7 @@ async function handleHoleriteFile(file) {
     status.innerHTML = `<div style="font-size:12px;color:var(--g);padding:6px 10px;background:rgba(29,158,117,.08);border-radius:var(--rads);border:1px solid rgba(29,158,117,.2)">✅ Dados extraídos! Revise e clique em <b>Importar tudo</b>.</div>`;
 
   } catch(e) {
-    setErr(`❌ Erro: ${e.message||'desconhecido'}. Tente novamente.`);
+    status.innerHTML = `<div style="font-size:12px;color:var(--r);padding:8px 10px;background:rgba(255,90,90,.08);border-radius:var(--rads)">❌ Erro: ${e.message}. Tente novamente.</div>`;
   }
 }
 
@@ -4136,23 +4119,27 @@ function renderHoleritePreview(d) {
   const fmt = v => v != null ? 'R$ ' + Number(v).toFixed(2).replace('.', ',') : '—';
 
   let html = '';
-  if(d.empresa) html += `<div style="font-size:11px;color:var(--txf);margin-bottom:8px">${d.empresa}${d.competencia ? ' · ' + d.competencia : ''}</div>`;
+  if(d.empresa) html += `<div style="font-size:11px;color:var(--txf);margin-bottom:6px">${d.empresa}${d.competencia ? ' · ' + d.competencia : ''}</div>`;
 
-  // Resumo bruto → líquido
-  if(d.salarioBruto) html += `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">Salário Bruto</span><span style="font-weight:600">${fmt(d.salarioBruto)}</span></div>`;
-
-  // Descontos
-  if(d.descontos?.length) {
-    d.descontos.forEach(p => {
-      if(!p.valor || p.valor <= 0) return;
-      html += `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">↳ ${p.descricao}</span><span style="color:var(--r);font-weight:600">- ${fmt(p.valor)}</span></div>`;
+  // Proventos
+  if(d.proventos?.length) {
+    html += `<div style="font-size:11px;font-weight:700;color:var(--g);text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px">Proventos</div>`;
+    d.proventos.forEach(p => {
+      html += `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">${p.descricao}</span><span style="color:var(--g);font-weight:600">${fmt(p.valor)}</span></div>`;
     });
   }
-
-  // Líquido em destaque
-  const liq = d.salarioLiquido > 0 ? d.salarioLiquido : d.salarioBruto;
-  html += `<div style="display:flex;justify-content:space-between;padding:8px 0 4px;font-size:14px;border-top:2px solid var(--brd);margin-top:2px">`;
-  html += `<span style="color:var(--tx);font-weight:700">✅ Valor a receber</span><span style="color:var(--g);font-weight:800">${fmt(liq)}</span></div>`;
+  // Descontos
+  if(d.descontos?.length) {
+    html += `<div style="font-size:11px;font-weight:700;color:var(--r);text-transform:uppercase;letter-spacing:.5px;margin:8px 0 4px">Descontos</div>`;
+    d.descontos.forEach(p => {
+      html += `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">${p.descricao}</span><span style="color:var(--r);font-weight:600">- ${fmt(p.valor)}</span></div>`;
+    });
+  }
+  // Totais
+  html += `<div style="margin-top:10px;padding-top:8px;border-top:2px solid var(--brd)">`;
+  if(d.salarioBruto) html += `<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span style="color:var(--txm)">Salário Bruto</span><span style="font-weight:700">${fmt(d.salarioBruto)}</span></div>`;
+  html += `<div style="display:flex;justify-content:space-between;font-size:14px"><span style="color:var(--tx);font-weight:700">Salário Líquido</span><span style="color:var(--g);font-weight:800">${fmt(d.salarioLiquido)}</span></div>`;
+  html += `</div>`;
 
   body.innerHTML = html;
   preview.style.display = 'block';
@@ -4187,15 +4174,12 @@ function importHolerite() {
   const txs = loadPeriod(ym);
   let count = 0;
 
-  // 1. ÚNICA receita: salário líquido (o que realmente cai na conta)
-  //    Princípio: Bruto - Descontos = Líquido. Só o líquido entra como receita.
-  //    Descontos entram como gastos para fechar o ciclo corretamente.
-  const valorReceita = d.salarioLiquido > 0 ? d.salarioLiquido : d.salarioBruto;
-  if(valorReceita > 0) {
+  // 1. Receita: salário líquido
+  if(d.salarioLiquido > 0) {
     txs.unshift({
       id: Date.now() + count++,
       type: 'receita',
-      amount: valorReceita,
+      amount: d.salarioLiquido,
       desc: d.empresa ? `Salário — ${d.empresa}` : 'Salário Líquido',
       cat: 'salário',
       pay: 'pix',
@@ -4206,8 +4190,27 @@ function importHolerite() {
     });
   }
 
-  // 2. NÃO importar proventos individuais — já estão embutidos no líquido
-  //    Importar proventos geraria duplicidade (ex: Salário Base + Comissão + Líquido = triplo)
+  // 2. Proventos extras (além do salário base)
+  if(d.proventos?.length) {
+    d.proventos.forEach(p => {
+      const lbl = p.descricao.toLowerCase();
+      if(lbl.includes('salário') || lbl.includes('salario') || lbl.includes('base')) return; // já incluído no líquido
+      if(p.valor > 0) {
+        txs.unshift({
+          id: Date.now() + count++,
+          type: 'receita',
+          amount: p.valor,
+          desc: p.descricao,
+          cat: 'outras-receitas',
+          pay: 'pix',
+          date: isoToBR(today),
+          due: isoToBR(today),
+          emoji: '💵',
+          obs: `Holerite${d.competencia ? ' ' + d.competencia : ''}`
+        });
+      }
+    });
+  }
 
   // 3. Descontos como gastos
   if(d.descontos?.length) {
@@ -4451,7 +4454,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-28';
+const C = 'cp-v5-23';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
