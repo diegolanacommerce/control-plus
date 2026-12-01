@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-01T07:45 v5-23 -->
+<!-- build: 2026-12-01T07:55 v5-24 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -4063,23 +4063,18 @@ async function handleHoleriteFile(file) {
       mimeType = file.type || 'image/jpeg';
     }
 
-    const prompt = `Analise este holerite/contracheque e extraia TODOS os dados. Responda APENAS em JSON válido, sem markdown:
+    const prompt = `Analise este holerite/contracheque. Responda APENAS em JSON válido, sem markdown:
 {
   "empresa": "nome da empresa",
-  "funcionario": "nome do funcionário",
   "competencia": "mês/ano ex: 11/2026",
   "salarioBruto": 0.00,
   "salarioLiquido": 0.00,
   "descontos": [
     {"descricao": "INSS", "valor": 0.00},
     {"descricao": "IRRF", "valor": 0.00}
-  ],
-  "proventos": [
-    {"descricao": "Salário Base", "valor": 0.00},
-    {"descricao": "Horas Extras", "valor": 0.00}
   ]
 }
-Inclua TODOS os descontos e proventos encontrados. Se não encontrar algum campo, use null.`;
+Regras: salarioBruto = total de proventos/vencimentos. salarioLiquido = valor líquido a receber (após todos os descontos). descontos = APENAS os itens que reduzem o salário (INSS, IRRF, plano de saúde, etc). NÃO inclua proventos/vencimentos nos descontos. Se não encontrar, use null.`;
 
     const payload = {
       system_instruction: { parts: [{ text: 'Você é um especialista em folha de pagamento. Extraia dados de holerites com precisão.' }] },
@@ -4119,27 +4114,23 @@ function renderHoleritePreview(d) {
   const fmt = v => v != null ? 'R$ ' + Number(v).toFixed(2).replace('.', ',') : '—';
 
   let html = '';
-  if(d.empresa) html += `<div style="font-size:11px;color:var(--txf);margin-bottom:6px">${d.empresa}${d.competencia ? ' · ' + d.competencia : ''}</div>`;
+  if(d.empresa) html += `<div style="font-size:11px;color:var(--txf);margin-bottom:8px">${d.empresa}${d.competencia ? ' · ' + d.competencia : ''}</div>`;
 
-  // Proventos
-  if(d.proventos?.length) {
-    html += `<div style="font-size:11px;font-weight:700;color:var(--g);text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px">Proventos</div>`;
-    d.proventos.forEach(p => {
-      html += `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">${p.descricao}</span><span style="color:var(--g);font-weight:600">${fmt(p.valor)}</span></div>`;
-    });
-  }
+  // Resumo bruto → líquido
+  if(d.salarioBruto) html += `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">Salário Bruto</span><span style="font-weight:600">${fmt(d.salarioBruto)}</span></div>`;
+
   // Descontos
   if(d.descontos?.length) {
-    html += `<div style="font-size:11px;font-weight:700;color:var(--r);text-transform:uppercase;letter-spacing:.5px;margin:8px 0 4px">Descontos</div>`;
     d.descontos.forEach(p => {
-      html += `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">${p.descricao}</span><span style="color:var(--r);font-weight:600">- ${fmt(p.valor)}</span></div>`;
+      if(!p.valor || p.valor <= 0) return;
+      html += `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;border-bottom:1px solid var(--brd)"><span style="color:var(--txm)">↳ ${p.descricao}</span><span style="color:var(--r);font-weight:600">- ${fmt(p.valor)}</span></div>`;
     });
   }
-  // Totais
-  html += `<div style="margin-top:10px;padding-top:8px;border-top:2px solid var(--brd)">`;
-  if(d.salarioBruto) html += `<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span style="color:var(--txm)">Salário Bruto</span><span style="font-weight:700">${fmt(d.salarioBruto)}</span></div>`;
-  html += `<div style="display:flex;justify-content:space-between;font-size:14px"><span style="color:var(--tx);font-weight:700">Salário Líquido</span><span style="color:var(--g);font-weight:800">${fmt(d.salarioLiquido)}</span></div>`;
-  html += `</div>`;
+
+  // Líquido em destaque
+  const liq = d.salarioLiquido > 0 ? d.salarioLiquido : d.salarioBruto;
+  html += `<div style="display:flex;justify-content:space-between;padding:8px 0 4px;font-size:14px;border-top:2px solid var(--brd);margin-top:2px">`;
+  html += `<span style="color:var(--tx);font-weight:700">✅ Valor a receber</span><span style="color:var(--g);font-weight:800">${fmt(liq)}</span></div>`;
 
   body.innerHTML = html;
   preview.style.display = 'block';
@@ -4174,12 +4165,15 @@ function importHolerite() {
   const txs = loadPeriod(ym);
   let count = 0;
 
-  // 1. Receita: salário líquido
-  if(d.salarioLiquido > 0) {
+  // 1. ÚNICA receita: salário líquido (o que realmente cai na conta)
+  //    Princípio: Bruto - Descontos = Líquido. Só o líquido entra como receita.
+  //    Descontos entram como gastos para fechar o ciclo corretamente.
+  const valorReceita = d.salarioLiquido > 0 ? d.salarioLiquido : d.salarioBruto;
+  if(valorReceita > 0) {
     txs.unshift({
       id: Date.now() + count++,
       type: 'receita',
-      amount: d.salarioLiquido,
+      amount: valorReceita,
       desc: d.empresa ? `Salário — ${d.empresa}` : 'Salário Líquido',
       cat: 'salário',
       pay: 'pix',
@@ -4190,27 +4184,8 @@ function importHolerite() {
     });
   }
 
-  // 2. Proventos extras (além do salário base)
-  if(d.proventos?.length) {
-    d.proventos.forEach(p => {
-      const lbl = p.descricao.toLowerCase();
-      if(lbl.includes('salário') || lbl.includes('salario') || lbl.includes('base')) return; // já incluído no líquido
-      if(p.valor > 0) {
-        txs.unshift({
-          id: Date.now() + count++,
-          type: 'receita',
-          amount: p.valor,
-          desc: p.descricao,
-          cat: 'outras-receitas',
-          pay: 'pix',
-          date: isoToBR(today),
-          due: isoToBR(today),
-          emoji: '💵',
-          obs: `Holerite${d.competencia ? ' ' + d.competencia : ''}`
-        });
-      }
-    });
-  }
+  // 2. NÃO importar proventos individuais — já estão embutidos no líquido
+  //    Importar proventos geraria duplicidade (ex: Salário Base + Comissão + Líquido = triplo)
 
   // 3. Descontos como gastos
   if(d.descontos?.length) {
@@ -4454,7 +4429,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-23';
+const C = 'cp-v5-24';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
