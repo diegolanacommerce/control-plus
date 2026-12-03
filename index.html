@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-03T07:44 v5-32 -->
+<!-- build: 2026-12-03T08:13 v5-33 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -2952,11 +2952,8 @@ async function aiRequest(key, payload, opts={}) {
     });
     if(r.ok) {
       const d = await r.json();
-      // Se Worker retornou erro de serviço (não de autenticação), tenta fallback
-      const em = (d?.error?.message||'').toLowerCase();
-      if(!d.error || (!em.includes('indispon') && !em.includes('overload') && !em.includes('demand'))) {
-        return openAIRespToGemini(d);
-      }
+      // Qualquer erro do Worker → fallback
+      if(!d.error) return openAIRespToGemini(d);
     }
     workerFailed = true;
   } catch(e) { workerFailed = true; }
@@ -2967,19 +2964,13 @@ async function aiRequest(key, payload, opts={}) {
     try {
       const model = 'gemini-2.0-flash-lite';
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
-      const r2 = await fetch(url, {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify(payload)
-      });
+      const r2 = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
       const d2 = await r2.json();
-      return d2;
+      if(!d2.error) return d2;
     } catch(e2) {}
   }
 
-  return {error:{message: workerFailed
-    ? 'Serviço de IA temporariamente indisponível. Configure uma chave Gemini própria em Configurações para garantir disponibilidade.'
-    : 'IA indisponível. Tente novamente.'}};
+  return {error:{message:'IA temporariamente indisponível. Tente novamente.'}};
 }
 // alias para compatibilidade
 const geminiRequest = (key, payload) => aiRequest(key, payload);
@@ -4511,7 +4502,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-32';
+const C = 'cp-v5-33';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
