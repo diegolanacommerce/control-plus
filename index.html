@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-03T23:03 v5-40 -->
+<!-- build: 2026-12-04T07:21 v5-41 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -1358,6 +1358,24 @@ async function doCloudSave() {
   if(!fbUser || !fbDb) return;
   // Se ainda sincronizando do servidor, reagenda
   if(_isSyncing) { clearTimeout(_syncTimer); _syncTimer = setTimeout(()=>doCloudSave(), 1500); return; }
+
+  // PROTEÇÃO: nunca salva na nuvem se não há dados locais (evita sobrescrever nuvem com dados zerados)
+  const recentPeriods = getAllPeriods().sort().slice(-13);
+  const totalTxs = recentPeriods.reduce((n, ym) => n + loadPeriod(ym).length, 0);
+  const hasBills = getBills().length > 0;
+  if(totalTxs === 0 && !hasBills) {
+    // Verifica se nuvem tem dados antes de desistir de salvar
+    try {
+      const docRef2 = fbDb.collection('users').doc(fbUser.uid).collection('data').doc('main');
+      const snap2 = await docRef2.get();
+      if(snap2.exists && snap2.data()._updatedAt) {
+        // Nuvem tem dados — não sobrescreve com vazio
+        setSyncDot('synced');
+        return;
+      }
+    } catch(e) {}
+  }
+
   setSyncDot('syncing');
   try {
     const now = Date.now();
@@ -1366,8 +1384,6 @@ async function doCloudSave() {
 
     // Remove imgData (base64 ultrapassa 1MB — limite Firestore)
     const billsForCloud = getBills().map(({imgData, ...b}) => b);
-    // Limita últimos 13 meses para controlar tamanho do documento
-    const recentPeriods = getAllPeriods().sort().slice(-13);
     const data = { _period: S.period, _updatedAt: now, _bills: billsForCloud, _cards: getCards() };
     recentPeriods.forEach(ym => { data[ym] = loadPeriod(ym); });
 
@@ -4534,7 +4550,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-40';
+const C = 'cp-v5-41';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
@@ -4710,7 +4726,7 @@ self.addEventListener('notificationclick', e => {
       .then(r => r.text())
       .then(html => {
         const m = html.match(/cp-v5-(\d+)/);
-        const localM = 'cp-v5-40'.match(/cp-v5-(\d+)/);
+        const localM = 'cp-v5-41'.match(/cp-v5-(\d+)/);
         if(m && localM && parseInt(m[1]) > parseInt(localM[1])) {
           showToast('🔄 Nova versão disponível! Atualizando...', 'ok');
           // Só limpa cache do SW — preserva localStorage (dados locais e sessão Firebase)
