@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-03T22:38 v5-36 -->
+<!-- build: 2026-12-03T22:47 v5-37 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -4508,7 +4508,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-36';
+const C = 'cp-v5-37';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
@@ -4677,6 +4677,23 @@ self.addEventListener('notificationclick', e => {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     window.location.reload();
   });
+
+  // Verifica versão remota periodicamente e força reload se houver nova versão
+  function checkRemoteVersion() {
+    fetch(location.href, { cache: 'no-store', headers: { 'pragma': 'no-cache' } })
+      .then(r => r.text())
+      .then(html => {
+        const m = html.match(/cp-v5-(\d+)/);
+        const localM = 'cp-v5-37'.match(/cp-v5-(\d+)/);
+        if(m && localM && parseInt(m[1]) > parseInt(localM[1])) {
+          showToast('🔄 Nova versão disponível! Atualizando...', 'ok');
+          setTimeout(() => { caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))).then(() => window.location.reload(true)); }, 1500);
+        }
+      }).catch(()=>{});
+  }
+  // Verifica ao abrir e depois a cada 10 minutos
+  setTimeout(checkRemoteVersion, 3000);
+  setInterval(checkRemoteVersion, 10 * 60 * 1000);
 }
 
 // Inicia sistema de notificações
