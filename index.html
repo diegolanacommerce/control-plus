@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-03T08:31 v5-35 -->
+<!-- build: 2026-12-03T22:38 v5-36 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -789,6 +789,11 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
 
     <!-- RESET -->
     <button onclick="resetSettings()" style="width:100%;padding:11px;border-radius:var(--radm);border:1.5px dashed var(--brd);background:transparent;cursor:pointer;font-size:13px;color:var(--txm);font-weight:600">🔄 Restaurar padrão</button>
+
+    <div style="text-align:center;margin-top:16px;font-size:11px;color:var(--txf)">
+      <a href="https://claude.ai/artifact/2t2ten4X4cMYYjhJnQkD3m" target="_blank" style="color:var(--g);text-decoration:none">🔒 Política de Privacidade</a>
+      <span style="margin:0 6px">·</span>Control+ © 2026
+    </div>
   </div>
 </div>
 
@@ -841,7 +846,7 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
     <button class="fb-btn" id="fb-submit-btn" onclick="submitAuth()">Entrar</button>
     <div class="fb-sep"><div class="fb-sep-line"></div><div class="fb-sep-txt">ou</div><div class="fb-sep-line"></div></div>
     <button class="fb-btn" style="background:var(--surf2);color:var(--txm);box-shadow:none;border:1.5px solid var(--brd)" onclick="useOffline()">Usar sem conta (offline)</button>
-    <div style="font-size:11px;color:var(--txm);text-align:center;margin-top:8px">Control+ © 2026</div>
+    <div style="font-size:11px;color:var(--txm);text-align:center;margin-top:8px">Control+ © 2026 · <a href="https://claude.ai/artifact/2t2ten4X4cMYYjhJnQkD3m" target="_blank" style="color:var(--g);text-decoration:none">Política de Privacidade</a></div>
   </div>
 </div>
 
@@ -883,6 +888,7 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
           <div class="user-menu-item" onclick="closeUserMenu();openSettings()">⚙️ Configurações</div>
           <div class="user-menu-item" id="adm-menu-btn" style="display:none" onclick="closeUserMenu();openAdminPanel()">🛡️ Painel Admin</div>
           <div class="user-menu-item" id="license-info-item" onclick="closeUserMenu();showLicenseInfo()">🔑 Minha licença</div>
+          <div class="user-menu-item" onclick="closeUserMenu();window.open('https://claude.ai/artifact/2t2ten4X4cMYYjhJnQkD3m','_blank')">🔒 Política de Privacidade</div>
           <div class="user-menu-item danger" onclick="doLogout()">🚪 Sair da conta</div>
         </div>
       </div>
@@ -4502,7 +4508,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-35';
+const C = 'cp-v5-36';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
