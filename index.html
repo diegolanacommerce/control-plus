@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-03T22:54 v5-38 -->
+<!-- build: 2026-12-03T22:58 v5-39 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -1414,14 +1414,13 @@ function startRealtimeSync() {
       const data = snap.data();
       const cloudTs = data._updatedAt || 0;
       const localTs = parseInt(localStorage.getItem('cp_last_save') || '0');
-      // No primeiro snapshot sempre aplica nuvem se ela tiver dados
-      // Nos seguintes, aplica apenas se nuvem for mais recente
-      // Não aplica se o snapshot veio do nosso próprio save (mesmo timestamp ou dentro de 5s)
-      // Ignora snapshot que veio do nosso próprio save (mesmo timestamp)
       const isOwnSave = (cloudTs === _ownSaveTs);
-      // No primeiro snapshot: aplica nuvem SOMENTE se nuvem for mais recente que local
-      // Nos seguintes: aplica só se nuvem for >5s mais recente (outro dispositivo)
-      const shouldApply = !isOwnSave && (cloudTs > localTs + (_firstSnapshot ? 0 : 5000));
+      // Detecta se localStorage está vazio (após limpeza de cache ou primeiro acesso)
+      const localEmpty = !localTs || localTs === 0;
+      // Primeiro snapshot: aplica nuvem se tiver dados E não for save próprio
+      // Snapshots seguintes: aplica só se nuvem for >5s mais recente (outro dispositivo)
+      // Se local estiver vazio, sempre aplica dados da nuvem
+      const shouldApply = !isOwnSave && (localEmpty || cloudTs > localTs + (_firstSnapshot ? 0 : 5000));
       if(shouldApply) {
         Object.keys(data).forEach(k => {
           if(/^\d{4}-\d{2}$/.test(k) && Array.isArray(data[k])) _localSavePeriod(k, data[k]);
@@ -4508,7 +4507,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-38';
+const C = 'cp-v5-39';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
@@ -4684,10 +4683,10 @@ self.addEventListener('notificationclick', e => {
       .then(r => r.text())
       .then(html => {
         const m = html.match(/cp-v5-(\d+)/);
-        const localM = 'cp-v5-38'.match(/cp-v5-(\d+)/);
+        const localM = 'cp-v5-39'.match(/cp-v5-(\d+)/);
         if(m && localM && parseInt(m[1]) > parseInt(localM[1])) {
           showToast('🔄 Nova versão disponível! Atualizando...', 'ok');
-          // Só limpa o cache do SW (não o IndexedDB do Firebase Auth)
+          // Só limpa cache do SW — preserva localStorage (dados locais e sessão Firebase)
           setTimeout(() => {
             if('caches' in window) {
               caches.keys().then(ks => Promise.all(
@@ -4697,6 +4696,7 @@ self.addEventListener('notificationclick', e => {
               window.location.reload();
             }
           }, 1500);
+          return; // não executa mais nada após agendar reload
         }
       }).catch(()=>{});
   }
