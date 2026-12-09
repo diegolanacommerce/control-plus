@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-09T09:30 v5-43 -->
+<!-- build: 2026-12-09T09:30 v5-45 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -717,6 +717,27 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
 </div>
 
 <!-- SETTINGS MODAL -->
+<div class="fb-ov hidden" id="stmt-ov" onclick="if(event.target===this)closeStmt()">
+  <div class="fb-box" style="max-width:420px;max-height:90vh;overflow-y:auto">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+      <div class="fb-title" style="margin:0">📥 Importar extrato</div>
+      <button onclick="closeStmt()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--txm)">✕</button>
+    </div>
+    <div style="font-size:12px;color:var(--txf);margin-bottom:10px">PDF, foto, OFX, CSV ou TXT do extrato ou da fatura. A IA lê, categoriza e você revisa antes de importar. Os lançamentos vão para o mês de cada data.</div>
+    <select id="stmt-kind" class="finput" style="margin-bottom:10px">
+      <option value="conta">🏦 Extrato de conta (Pix / débito)</option>
+      <option value="cc">💳 Fatura de cartão de crédito</option>
+    </select>
+    <input type="file" id="stmt-file" accept=".pdf,.ofx,.csv,.txt,image/*" onchange="handleStmtFile(this.files[0])" style="font-size:12px;width:100%"/>
+    <div id="stmt-status"></div>
+    <div id="stmt-list"></div>
+    <div id="stmt-actions" style="display:none;position:sticky;bottom:-28px;background:var(--surf);padding:12px 0 4px">
+      <div id="stmt-summary" style="font-size:12px;color:var(--txm);margin-bottom:8px;text-align:center"></div>
+      <button onclick="confirmStmtImport()" style="width:100%;background:var(--g);color:#fff;border:none;padding:12px;border-radius:var(--radm);font-size:14px;font-weight:700;cursor:pointer">✅ Importar selecionados</button>
+    </div>
+  </div>
+</div>
+
 <div class="fb-ov hidden" id="settings-ov" onclick="if(event.target===this)closeSettings()">
   <div class="fb-box" style="max-width:400px;max-height:88vh;overflow-y:auto">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px">
@@ -1037,6 +1058,7 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
       <div class="search-box">
         <svg viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke-width="2"/><path d="M21 21l-4-4" stroke-width="2" stroke-linecap="round"/></svg>
         <input type="text" id="search-input" placeholder="Buscar lançamentos..." oninput="renderExtract()"/>
+        <button onclick="openStmt()" style="flex-shrink:0;border:none;background:var(--g);color:#fff;border-radius:var(--radf);padding:6px 11px;font-size:12px;font-weight:700;cursor:pointer">📥 Extrato</button>
       </div>
     </div>
     <div class="filter-row">
@@ -3136,7 +3158,7 @@ function geminiPayloadToOpenAI(payload) {
   return {
     messages: msgs,
     max_tokens: payload.generationConfig?.maxOutputTokens || 2000,
-    temperature: payload.generationConfig?.temperature || 0.7
+    temperature: payload.generationConfig?.temperature ?? 0.7
   };
 }
 
@@ -3150,6 +3172,7 @@ function openAIRespToGemini(data) {
 async function aiRequest(key, payload, opts={}) {
   // 1. Tenta Worker (proxy Cloudflare)
   let workerFailed = false;
+  let why = '';
   try {
     const body = geminiPayloadToOpenAI(payload);
     const r = await fetch(AI_PROXY_URL, {
@@ -3161,9 +3184,13 @@ async function aiRequest(key, payload, opts={}) {
       const d = await r.json();
       // Qualquer erro do Worker → fallback
       if(!d.error) return openAIRespToGemini(d);
+      why = 'Worker: ' + String(d.error.message || 'erro').slice(0, 140);
+    } else {
+      why = 'Worker HTTP ' + r.status;
     }
     workerFailed = true;
-  } catch(e) { workerFailed = true; }
+  } catch(e) { workerFailed = true; why = 'sem conexão com o Worker (' + (e.message || e) + ')'; }
+  console.warn('[IA] falha no Worker:', why);
 
   // 2. Fallback: chave Gemini própria (se configurada)
   const geminiKey = localStorage.getItem('cp_gemini_key');
@@ -3174,10 +3201,11 @@ async function aiRequest(key, payload, opts={}) {
       const r2 = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
       const d2 = await r2.json();
       if(!d2.error) return d2;
-    } catch(e2) {}
+      why += ' | Gemini: ' + String(d2.error.message || '').slice(0, 100);
+    } catch(e2) { why += ' | Gemini: ' + (e2.message || e2); }
   }
 
-  return {error:{message:'IA temporariamente indisponível. Tente novamente.'}};
+  return {error:{message:'IA temporariamente indisponível. Tente novamente.' + (why ? ' [' + why + ']' : '')}};
 }
 // alias para compatibilidade
 const geminiRequest = (key, payload) => aiRequest(key, payload);
@@ -4542,6 +4570,244 @@ function importHolerite() {
 }
 // ════════════════════════════════════════════════════════════════════════════
 
+// ══ IMPORTAÇÃO DE EXTRATO ══════════════════════════════════════════════════
+let _stmtRows = [];
+
+function openStmt() {
+  _stmtRows = [];
+  document.getElementById('stmt-status').innerHTML = '';
+  document.getElementById('stmt-list').innerHTML = '';
+  document.getElementById('stmt-actions').style.display = 'none';
+  document.getElementById('stmt-file').value = '';
+  document.getElementById('stmt-ov').classList.remove('hidden');
+}
+function closeStmt() { document.getElementById('stmt-ov').classList.add('hidden'); }
+
+function _stmtStatus(msg, kind) {
+  const c = kind==='err' ? 'var(--r)' : kind==='ok' ? 'var(--g)' : 'var(--txm)';
+  document.getElementById('stmt-status').innerHTML = `<div style="font-size:12px;color:${c};padding:8px 10px;background:var(--surf2);border-radius:var(--rads);margin:10px 0">${msg}</div>`;
+}
+
+async function _loadPdfJs() {
+  if(window.pdfjsLib) return;
+  await new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+    s.onload = res; s.onerror = rej;
+    document.head.appendChild(s);
+  });
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+
+// Texto de PDF com quebra de linha por posição vertical (PDF digital) — com OCR de fallback
+async function _pdfToText(file) {
+  await _loadPdfJs();
+  const pdf = await window.pdfjsLib.getDocument({data: await file.arrayBuffer()}).promise;
+  const pages = Math.min(pdf.numPages, 30);
+  let out = '';
+  for(let p = 1; p <= pages; p++) {
+    _stmtStatus(`⏳ Lendo página ${p}/${pages}...`);
+    const page = await pdf.getPage(p);
+    const tc = await page.getTextContent();
+    const lines = {};
+    tc.items.forEach(it => {
+      const y = Math.round(it.transform[5] / 3);
+      (lines[y] = lines[y] || []).push(it);
+    });
+    Object.keys(lines).map(Number).sort((a,b)=>b-a).forEach(y => {
+      out += lines[y].sort((a,b)=>a.transform[4]-b.transform[4]).map(i=>i.str).join(' ').replace(/\s+/g,' ').trim() + '\n';
+    });
+  }
+  if(out.trim().length >= 80) return out;
+  // PDF escaneado: OCR página a página
+  await loadTesseract();
+  const worker = await Tesseract.createWorker('por');
+  out = '';
+  const n = Math.min(pdf.numPages, 8);
+  for(let p = 1; p <= n; p++) {
+    _stmtStatus(`⏳ Reconhecendo texto (OCR) ${p}/${n}...`);
+    const page = await pdf.getPage(p);
+    const vp = page.getViewport({scale: 2});
+    const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
+    await page.render({canvasContext: cv.getContext('2d'), viewport: vp}).promise;
+    out += ((await worker.recognize(cv))?.data?.text || '') + '\n';
+  }
+  await worker.terminate();
+  return out;
+}
+
+function _ofxToLines(t) {
+  const rows = [];
+  const re = /<STMTTRN>([\s\S]*?)(?=<\/STMTTRN>|<STMTTRN>|<\/BANKTRANLIST>|$)/gi;
+  let m;
+  while((m = re.exec(t))) {
+    const g = tag => (m[1].match(new RegExp('<' + tag + '>([^<\\r\\n]*)', 'i')) || [])[1] || '';
+    const d = g('DTPOSTED').slice(0,8);
+    if(d.length < 8) continue;
+    rows.push(`${d.slice(6,8)}/${d.slice(4,6)}/${d.slice(0,4)} ${g('MEMO') || g('NAME')} ${g('TRNAMT')}`);
+  }
+  return rows.join('\n');
+}
+
+async function _stmtFileToText(file) {
+  const n = file.name.toLowerCase();
+  if(file.type === 'application/pdf' || n.endsWith('.pdf')) return _pdfToText(file);
+  if(file.type.startsWith('image/')) {
+    _stmtStatus('⏳ Carregando leitor de imagem (1ª vez ~20s)...');
+    await loadTesseract();
+    const cv = await fileToCanvas(file);
+    const w = await Tesseract.createWorker('por');
+    const r = await w.recognize(cv);
+    await w.terminate();
+    return r?.data?.text || '';
+  }
+  const txt = await file.text();
+  return (n.endsWith('.ofx') || /<STMTTRN>/i.test(txt)) ? (_ofxToLines(txt) || txt) : txt;
+}
+
+function _stmtChunks(text, size = 4500) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const chunks = []; let cur = '';
+  for(const l of lines) {
+    if(cur.length + l.length > size) { chunks.push(cur); cur = ''; }
+    cur += l + '\n';
+  }
+  if(cur) chunks.push(cur);
+  return chunks;
+}
+
+function _stmtNum(v) {
+  if(typeof v === 'number') return v;
+  let s = String(v || '').replace(/[^\d,.\-]/g, '');
+  if(s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  const n = parseFloat(s);
+  return isNaN(n) ? 0 : n;
+}
+function _stmtDate(s, defYear) {
+  const m = String(s || '').match(/(\d{1,2})[\/\-.](\d{1,2})(?:[\/\-.](\d{2,4}))?/);
+  if(!m) return null;
+  let y = m[3] ? +m[3] : defYear;
+  if(y < 100) y += 2000;
+  const d = +m[1], mo = +m[2];
+  if(mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return `${String(d).padStart(2,'0')}/${String(mo).padStart(2,'0')}/${y}`;
+}
+const _stmtNorm = s => String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'').slice(0,14);
+
+async function handleStmtFile(file) {
+  if(!file) return;
+  _stmtRows = [];
+  document.getElementById('stmt-list').innerHTML = '';
+  document.getElementById('stmt-actions').style.display = 'none';
+  try {
+    _stmtStatus('⏳ Lendo arquivo...');
+    const text = await _stmtFileToText(file);
+    if(text.trim().length < 30) { _stmtStatus('⚠️ Não consegui extrair texto. Use um PDF digital, OFX/CSV ou foto mais nítida.', 'err'); return; }
+    const isCard = document.getElementById('stmt-kind').value === 'cc';
+    const defYear = parseInt(S.period.slice(0,4));
+    const chunks = _stmtChunks(text);
+    if(chunks.length > 14) { _stmtStatus(`⚠️ Extrato muito grande (${chunks.length} partes). Importe por períodos menores.`, 'err'); return; }
+    const all = [];
+    for(let i = 0; i < chunks.length; i++) {
+      _stmtStatus(`⏳ Analisando com IA — parte ${i+1} de ${chunks.length}...`);
+      const prompt = `Texto de ${isCard ? 'fatura de cartão de crédito' : 'extrato bancário'} (pode conter ruído de OCR):\n\n${chunks[i]}\n\nExtraia SOMENTE as movimentações reais e responda APENAS com um array JSON válido, sem markdown:\n[{"date":"DD/MM/AAAA","desc":"descrição curta","amount":123.45,"type":"gasto|receita","cat":"categoria","pay":"pix|deb|cc"}]\nRegras:\n- amount SEMPRE positivo, número com ponto decimal.\n- type: "receita" para entradas/créditos/depósitos/estornos; "gasto" para saídas/débitos/compras.${isCard ? '\n- É fatura de cartão: todas as compras são "gasto" com pay "cc"; pagamentos da fatura/créditos de pagamento NÃO entram.' : ''}\n- IGNORE saldos (saldo anterior, saldo do dia, saldo final), totais, limites, cabeçalhos e rodapés.\n- Se a data não tiver ano, use ${defYear}.\n- cat: um de alimentação, transporte, moradia, saúde, lazer, educação, compras, salário, freelance, contas, filho, investimento, outras-receitas, outros.\n- pay: "pix" se for Pix/transferência, "cc" se for cartão de crédito, senão "deb".\n- Se não houver movimentações no trecho, responda [].`;
+      const payload = {
+        system_instruction: { parts: [{ text: 'Você extrai lançamentos financeiros de extratos. Responda SOMENTE um array JSON válido.' }] },
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { maxOutputTokens: 6000, temperature: 0 }
+      };
+      let data = await geminiRequest(null, payload);
+      if(data?.error) { await new Promise(r => setTimeout(r, 2000)); data = await geminiRequest(null, payload); }
+      if(data?.error) { _stmtStatus(`❌ IA indisponível na parte ${i+1}: ${data.error.message || 'erro'}. Nada foi importado.`, 'err'); return; }
+      const out = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+      const m = out.match(/\[[\s\S]*\]/);
+      if(!m) continue;
+      try { all.push(...JSON.parse(m[0])); }
+      catch(e) {
+        // resposta cortada: aproveita os objetos completos
+        (m[0].match(/\{[^{}]*\}/g) || []).forEach(o => { try { all.push(JSON.parse(o)); } catch(_){} });
+      }
+    }
+    // Normaliza
+    const catIds = CATS.map(c => c.id);
+    const seen = new Map();
+    const rows = [];
+    all.forEach(r => {
+      const date = _stmtDate(r.date, defYear);
+      const amount = Math.round(Math.abs(_stmtNum(r.amount)) * 100) / 100;
+      if(!date || !amount) return;
+      const type = r.type === 'receita' ? 'receita' : 'gasto';
+      let pay = ['pix','deb','cc'].includes(r.pay) ? r.pay : 'deb';
+      if(isCard) pay = 'cc';
+      if(type === 'receita') pay = 'pix';
+      const cat = catIds.includes(r.cat) ? r.cat : (type === 'receita' ? 'outras-receitas' : 'outros');
+      const desc = String(r.desc || 'Sem descrição').slice(0, 60);
+      const k = date + '|' + amount + '|' + type + '|' + _stmtNorm(desc);
+      const n = (seen.get(k) || 0) + 1; seen.set(k, n);
+      rows.push({date, amount, type, pay, cat, desc, dup: false, on: true});
+    });
+    // Possíveis duplicados já existentes no app (mesma data, valor e tipo)
+    const existing = {};
+    rows.forEach(r => {
+      const ym = r.date.slice(6) + '-' + r.date.slice(3,5);
+      if(!existing[ym]) existing[ym] = loadPeriod(ym);
+    });
+    rows.forEach(r => {
+      const ym = r.date.slice(6) + '-' + r.date.slice(3,5);
+      if((existing[ym] || []).some(t => t.date === r.date && Math.abs(t.amount - r.amount) < 0.005 && t.type === r.type)) { r.dup = true; r.on = false; }
+    });
+    if(!rows.length) { _stmtStatus('⚠️ Não encontrei lançamentos neste arquivo.', 'err'); return; }
+    rows.sort((a,b) => a.date.split('/').reverse().join('').localeCompare(b.date.split('/').reverse().join('')));
+    _stmtRows = rows;
+    renderStmtList();
+    const dups = rows.filter(r => r.dup).length;
+    _stmtStatus(`✅ ${rows.length} lançamentos encontrados.${dups ? ` ${dups} já parecem existir no app (desmarcados).` : ''} Revise e importe.`, 'ok');
+  } catch(e) {
+    _stmtStatus('❌ Erro: ' + (e.message || e) + '. Tente novamente.', 'err');
+  }
+}
+
+function renderStmtList() {
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  document.getElementById('stmt-list').innerHTML = _stmtRows.map((r, i) => `
+    <div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--brd);${r.on ? '' : 'opacity:.5'}">
+      <input type="checkbox" ${r.on ? 'checked' : ''} onchange="_stmtRows[${i}].on=this.checked;renderStmtList()" style="flex-shrink:0;width:17px;height:17px"/>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:12px;font-weight:600;color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${(CAT[r.cat]||CAT.outros).e} ${esc(r.desc)}</div>
+        <div style="font-size:11px;color:var(--txf)">${r.date}${r.dup ? ' · ⚠️ possível duplicado' : ''}</div>
+      </div>
+      <button onclick="_stmtRows[${i}].type=_stmtRows[${i}].type==='gasto'?'receita':'gasto';renderStmtList()" title="Trocar entre gasto e receita" style="border:none;background:none;cursor:pointer;font-size:12px;font-weight:700;color:${r.type==='receita'?'var(--g)':'var(--r)'};flex-shrink:0">${r.type==='receita'?'+':'−'} ${r.amount.toFixed(2).replace('.',',')} ⇄</button>
+    </div>`).join('');
+  const sel = _stmtRows.filter(r => r.on);
+  const rec = sel.filter(r => r.type==='receita').reduce((n,r)=>n+r.amount,0);
+  const gas = sel.filter(r => r.type==='gasto').reduce((n,r)=>n+r.amount,0);
+  document.getElementById('stmt-summary').textContent = `${sel.length} selecionados · Receitas R$ ${rec.toFixed(2).replace('.',',')} · Gastos R$ ${gas.toFixed(2).replace('.',',')}`;
+  document.getElementById('stmt-actions').style.display = 'block';
+}
+
+function confirmStmtImport() {
+  const sel = _stmtRows.filter(r => r.on);
+  if(!sel.length) { showToast('Nenhum lançamento selecionado', 'err'); return; }
+  const byPeriod = {};
+  let seq = 0;
+  sel.forEach(r => {
+    const ym = r.date.slice(6) + '-' + r.date.slice(3,5);
+    if(!byPeriod[ym]) byPeriod[ym] = loadPeriod(ym);
+    const c = CAT[r.cat] || CAT.outros;
+    byPeriod[ym].unshift({id: Date.now() + (seq++), type: r.type, amount: r.amount, desc: r.desc, cat: c.id, pay: r.pay, date: r.date, due: r.date, emoji: c.e, obs: 'Importado do extrato'});
+  });
+  Object.keys(byPeriod).forEach(ym => {
+    savePeriod(ym, byPeriod[ym]);
+    if(ym === S.period) S.txs = byPeriod[ym];
+  });
+  renderHome();
+  if(S.currentTab==='dash') renderDash();
+  if(S.currentTab==='ext') renderExtract();
+  closeStmt();
+  showToast(`✅ ${sel.length} lançamentos importados em ${Object.keys(byPeriod).length} mês(es)!`, 'ok');
+}
+// ════════════════════════════════════════════════════════════════════════════
+
 function updateBillsBadge() {
   const bills = getBills();
   const urgent = bills.filter(b => !b.paid && ['overdue','due-soon'].includes(getBillStatus(b)));
@@ -4746,7 +5012,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-43';
+const C = 'cp-v5-45';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
@@ -4922,7 +5188,7 @@ self.addEventListener('notificationclick', e => {
       .then(r => r.text())
       .then(html => {
         const m = html.match(/cp-v5-(\d+)/);
-        const localM = 'cp-v5-43'.match(/cp-v5-(\d+)/);
+        const localM = 'cp-v5-45'.match(/cp-v5-(\d+)/);
         if(m && localM && parseInt(m[1]) > parseInt(localM[1])) {
           showToast('🔄 Nova versão disponível! Atualizando...', 'ok');
           // Só limpa cache do SW — preserva localStorage (dados locais e sessão Firebase)
