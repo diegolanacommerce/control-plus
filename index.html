@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-09T09:30 v5-42 -->
+<!-- build: 2026-12-09T09:30 v5-43 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -4335,7 +4335,7 @@ async function handleHoleriteFile(file) {
 
     // 2. Envia só texto para IA
     setStatus('⏳ Analisando com IA...');
-    const prompt = `Holerite em texto (OCR):\n\n${ocrText.slice(0,3000)}\n\nExtraia e responda APENAS em JSON válido sem markdown:\n{"empresa":"","competencia":"MM/AAAA","salarioBruto":0.00,"salarioLiquido":0.00,"descontos":[{"descricao":"","valor":0.00}]}\nRegras: salarioBruto=total proventos, salarioLiquido=valor líquido final, descontos=itens que reduzem (INSS,IRRF,plano saúde). Valores numéricos sem R$.`;
+    const prompt = `Holerite em texto (OCR):\n\n${ocrText.slice(0,3000)}\n\nExtraia e responda APENAS em JSON válido sem markdown:\n{"empresa":"","competencia":"MM/AAAA (mês do FIM do período de referência, ex: 01/11/2026 a 30/11/2026 → 11/2026)","salarioBruto":0.00,"salarioLiquido":0.00,"descontos":[{"descricao":"","valor":0.00}]}\nRegras: salarioBruto=total proventos, salarioLiquido=valor líquido final, descontos=itens que reduzem (INSS,IRRF,plano saúde). Valores numéricos sem R$.`;
 
     const payload = {
       system_instruction: { parts: [{ text: 'Especialista em folha de pagamento. Responda SOMENTE JSON válido.' }] },
@@ -4432,15 +4432,52 @@ function clearHolerite() {
   if(inp) inp.value = '';
 }
 
+// ── Data de pagamento: 5º dia útil do mês seguinte à competência ──
+// Dias úteis = segunda a sábado, exceto domingos e feriados nacionais (regra CLT de folha).
+// Se o 5º dia útil cair em sábado/domingo/feriado, o pagamento é antecipado para o dia útil bancário anterior.
+function _brHolidays(y) {
+  const set = new Set(['01-01','04-21','05-01','09-07','10-12','11-02','11-15','11-20','12-25'].map(x => `${y}-${x}`));
+  // Sexta-feira Santa (Páscoa − 2 dias)
+  const a=y%19,b=Math.floor(y/100),c=y%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3);
+  const h=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451);
+  const mo=Math.floor((h+l-7*m+114)/31),da=((h+l-7*m+114)%31)+1;
+  const gf=new Date(Date.UTC(y,mo-1,da-2));
+  set.add(gf.toISOString().slice(0,10));
+  return set;
+}
+function payDateForCompetencia(mm, yyyy) {
+  let y = yyyy, m = mm + 1;
+  if(m > 12) { m = 1; y++; }
+  const iso = dt => dt.toISOString().slice(0,10);
+  const hol = new Set([..._brHolidays(y)]);
+  let day = 1, count = 0, dt;
+  for(;;) {
+    dt = new Date(Date.UTC(y, m-1, day));
+    const wd = dt.getUTCDay(); // 0=dom
+    if(wd !== 0 && !hol.has(iso(dt))) count++;
+    if(count === 5) break;
+    day++;
+  }
+  // antecipa se cair em fim de semana ou feriado
+  while(dt.getUTCDay() === 0 || dt.getUTCDay() === 6 || hol.has(iso(dt))) dt = new Date(dt.getTime() - 86400000);
+  const r = iso(dt);
+  return { iso: r, ym: r.slice(0,7) };
+}
+
 function importHolerite() {
   if(!_holeriteData) return;
   const d = _holeriteData;
-  const today = todayISO();
-  // Determina período pelo campo competência do holerite
+  let today = todayISO();
+  // O lançamento vai para o mês do PAGAMENTO (5º dia útil do mês seguinte à competência)
   let ym = S.period;
   if(d.competencia) {
-    const parts = d.competencia.match(/(\d{1,2})[\/\-](\d{4})/);
-    if(parts) ym = `${parts[2]}-${String(parts[1]).padStart(2,'0')}`;
+    const all = [...String(d.competencia).matchAll(/(\d{1,2})[\/\-](\d{4})/g)];
+    const parts = all.length ? all[all.length - 1] : null; // último MM/AAAA = fim do período de referência
+    if(parts && +parts[1] >= 1 && +parts[1] <= 12) {
+      const pd = payDateForCompetencia(+parts[1], +parts[2]);
+      ym = pd.ym;
+      today = pd.iso;
+    }
   }
   const txs = loadPeriod(ym);
   let count = 0;
@@ -4460,7 +4497,7 @@ function importHolerite() {
       date: isoToBR(today),
       due: isoToBR(today),
       emoji: '💼',
-      obs: d.competencia ? `Competência ${d.competencia}` : ''
+      obs: d.competencia ? `Competência ${d.competencia} · pago em ${isoToBR(today)}` : ''
     });
   }
 
@@ -4501,7 +4538,7 @@ function importHolerite() {
   scheduleCloudSave();
   closeTxModal();
   clearHolerite();
-  showToast(`✅ ${count} lançamento${count>1?'s':''} importado${count>1?'s':''}!`, 'ok');
+  showToast(`✅ ${count} lançamento${count>1?'s':''} importado${count>1?'s':''} em ${isoToBR(today)}!`, 'ok');
 }
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -4709,7 +4746,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-42';
+const C = 'cp-v5-43';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
@@ -4885,7 +4922,7 @@ self.addEventListener('notificationclick', e => {
       .then(r => r.text())
       .then(html => {
         const m = html.match(/cp-v5-(\d+)/);
-        const localM = 'cp-v5-42'.match(/cp-v5-(\d+)/);
+        const localM = 'cp-v5-43'.match(/cp-v5-(\d+)/);
         if(m && localM && parseInt(m[1]) > parseInt(localM[1])) {
           showToast('🔄 Nova versão disponível! Atualizando...', 'ok');
           // Só limpa cache do SW — preserva localStorage (dados locais e sessão Firebase)
