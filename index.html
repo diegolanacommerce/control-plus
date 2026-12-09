@@ -7,7 +7,7 @@
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <meta name="theme-color" content="#1D9E75"/>
-<!-- build: 2026-12-04T07:21 v5-41 -->
+<!-- build: 2026-12-09T09:30 v5-42 -->
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Control+"/>
@@ -789,7 +789,22 @@ html,body{height:100%;font-family:var(--font);background:var(--bg);color:var(--t
 
     <!-- RESET -->
     <button onclick="forceCloudRestore()" style="width:100%;padding:11px;border-radius:var(--radm);border:1.5px solid var(--g);background:var(--gl);cursor:pointer;font-size:13px;color:var(--g);font-weight:700;margin-bottom:8px">☁️ Restaurar dados da nuvem</button>
+    <div style="border:1.5px solid var(--brd);border-radius:var(--radm);padding:12px;margin-bottom:8px">
+      <div style="font-size:13px;font-weight:700;margin-bottom:8px">🛡️ Backups</div>
+      <div style="display:flex;gap:6px;margin-bottom:8px">
+        <button onclick="exportBackup()" style="flex:1;padding:9px;border-radius:var(--radm);border:1.5px solid var(--g);background:var(--gl);cursor:pointer;font-size:12px;color:var(--g);font-weight:700">💾 Exportar</button>
+        <button onclick="document.getElementById('import-backup-file').click()" style="flex:1;padding:9px;border-radius:var(--radm);border:1.5px solid var(--g);background:var(--gl);cursor:pointer;font-size:12px;color:var(--g);font-weight:700">📂 Importar</button>
+        <input type="file" id="import-backup-file" accept=".json,application/json" style="display:none" onchange="importBackup(this)"/>
+      </div>
+      <div style="display:flex;gap:6px">
+        <select id="cloud-backup-sel" class="finput" style="flex:1;font-size:12px;padding:8px"><option value="">Carregando…</option></select>
+        <button onclick="loadCloudBackupsList()" style="padding:8px 10px;border-radius:var(--radm);border:1.5px solid var(--brd);background:transparent;cursor:pointer;font-size:12px" title="Atualizar lista">↻</button>
+        <button onclick="restoreCloudBackup()" style="padding:8px 12px;border-radius:var(--radm);border:none;background:var(--g);color:#fff;cursor:pointer;font-size:12px;font-weight:700">Restaurar</button>
+      </div>
+      <div style="font-size:11px;color:var(--txf);margin-top:6px">Backup automático diário na nuvem (60 dias).</div>
+    </div>
     <button onclick="resetSettings()" style="width:100%;padding:11px;border-radius:var(--radm);border:1.5px dashed var(--brd);background:transparent;cursor:pointer;font-size:13px;color:var(--txm);font-weight:600">🔄 Restaurar padrão</button>
+    <button onclick="wipeAllData()" style="width:100%;margin-top:8px;padding:11px;border-radius:var(--radm);border:1.5px solid var(--rd);background:var(--rl);cursor:pointer;font-size:13px;color:var(--rd);font-weight:700">🗑️ Excluir todos os meus dados</button>
 
     <div style="text-align:center;margin-top:16px;font-size:11px;color:var(--txf)">
       <a href="https://claude.ai/artifact/2t2ten4X4cMYYjhJnQkD3m" target="_blank" style="color:var(--g);text-decoration:none">🔒 Política de Privacidade</a>
@@ -1354,52 +1369,185 @@ function scheduleCloudSave() {
   _syncTimer = setTimeout(() => doCloudSave(), 2000); // debounce de 2s (era 1s)
 }
 
+let _cloudLoaded = false; // só salva na nuvem depois de ler a nuvem pelo menos uma vez
+const _docMain = () => fbDb.collection('users').doc(fbUser.uid).collection('data').doc('main');
+function _countTxs(d) {
+  return Object.keys(d||{}).filter(k=>/^\d{4}-\d{2}$/.test(k) && Array.isArray(d[k])).reduce((n,k)=>n+d[k].length, 0);
+}
+function _localTotalTxs() { return getAllPeriods().reduce((n,ym)=>n+loadPeriod(ym).length, 0); }
+
+// Cópia local de segurança antes de qualquer substituição de dados locais
+function localSafetyBackup() {
+  try {
+    const snap = {_at: Date.now(), periods: {}, bills: getBills().map(({imgData, ...b}) => b), cards: getCards()};
+    getAllPeriods().forEach(ym => { snap.periods[ym] = loadPeriod(ym); });
+    if(Object.values(snap.periods).some(a => a.length)) localStorage.setItem('cp_safety_backup', JSON.stringify(snap));
+  } catch(e) {}
+}
+
+// Backup diário na nuvem: guarda o estado da nuvem ANTES do primeiro salvamento do dia
+async function cloudDailyBackup(cloudData) {
+  try {
+    if(!cloudData || (_countTxs(cloudData) === 0 && !(cloudData._bills||[]).length)) return;
+    const col = fbDb.collection('users').doc(fbUser.uid).collection('backups');
+    const day = new Date().toISOString().slice(0,10);
+    const ref = col.doc(day);
+    const ex = await ref.get();
+    if(ex.exists) return;
+    await ref.set({...cloudData, _backupOf: cloudData._updatedAt || 0, _createdAt: Date.now()});
+    // retenção: 60 dias
+    const old = await col.where('_createdAt', '<', Date.now() - 60*86400000).get();
+    for(const d of old.docs) { try { await d.ref.delete(); } catch(e) {} }
+  } catch(e) { console.warn('Backup diário falhou:', e.message); }
+}
+
 async function doCloudSave() {
   if(!fbUser || !fbDb) return;
-  // Se ainda sincronizando do servidor, reagenda
   if(_isSyncing) { clearTimeout(_syncTimer); _syncTimer = setTimeout(()=>doCloudSave(), 1500); return; }
+  if(!_cloudLoaded) return; // ainda não leu a nuvem: nunca escreve às cegas
 
-  // PROTEÇÃO: nunca salva na nuvem se não há dados locais (evita sobrescrever nuvem com dados zerados)
   const recentPeriods = getAllPeriods().sort().slice(-13);
-  const totalTxs = recentPeriods.reduce((n, ym) => n + loadPeriod(ym).length, 0);
+  const localTotal = recentPeriods.reduce((n, ym) => n + loadPeriod(ym).length, 0);
   const hasBills = getBills().length > 0;
-  if(totalTxs === 0 && !hasBills) {
-    // Verifica se nuvem tem dados antes de desistir de salvar
-    try {
-      const docRef2 = fbDb.collection('users').doc(fbUser.uid).collection('data').doc('main');
-      const snap2 = await docRef2.get();
-      if(snap2.exists && snap2.data()._updatedAt) {
-        // Nuvem tem dados — não sobrescreve com vazio
-        setSyncDot('synced');
-        return;
-      }
-    } catch(e) {}
-  }
 
   setSyncDot('syncing');
   try {
+    const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 15000));
+    const docRef = _docMain();
+    const snap = await Promise.race([docRef.get({source: 'server'}), timeout]);
+    const cloud = snap.exists ? snap.data() : null;
+    if(cloud) {
+      const cloudTotal = _countTxs(cloud);
+      const cloudHas = cloudTotal > 0 || (cloud._bills||[]).length > 0;
+      // PROTEÇÃO 1: local vazio e nuvem com dados → nunca sobrescreve
+      if(localTotal === 0 && !hasBills && cloudHas) { setSyncDot('synced'); return; }
+      // PROTEÇÃO 2: local muito menor que a nuvem → bloqueia
+      if(cloudTotal >= 4 && localTotal < cloudTotal * 0.5) {
+        setSyncDot('error');
+        showToast('🛡️ Salvamento bloqueado para proteger seus dados. Use "Restaurar dados da nuvem".', 'err');
+        return;
+      }
+      // PROTEÇÃO 3: backup diário do estado atual da nuvem
+      await cloudDailyBackup(cloud);
+    }
     const now = Date.now();
     _ownSaveTs = now;
     localStorage.setItem('cp_last_save', String(now));
-
-    // Remove imgData (base64 ultrapassa 1MB — limite Firestore)
     const billsForCloud = getBills().map(({imgData, ...b}) => b);
     const data = { _period: S.period, _updatedAt: now, _bills: billsForCloud, _cards: getCards() };
     recentPeriods.forEach(ym => { data[ym] = loadPeriod(ym); });
-
-    const docRef = fbDb.collection('users').doc(fbUser.uid).collection('data').doc('main');
-    const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 15000));
-    // set com merge=false só na primeira vez (doc pode não existir); update nas demais
-    await Promise.race([docRef.set(data), timeout]);
+    // merge:true → meses antigos que só existem na nuvem nunca são removidos
+    await Promise.race([docRef.set(data, {merge: true}), timeout]);
     setSyncDot('synced');
   } catch(e) {
     console.error('Cloud save error:', e.message);
-    setSyncDot('error');
-    localStorage.setItem('cp_last_save', String(_ownSaveTs)); // protege dados locais
     clearTimeout(_syncTimer);
-    _syncTimer = setTimeout(() => doCloudSave(), 30000); // retry em 30s
+    if(!navigator.onLine) { setSyncDot('offline'); _syncTimer = setTimeout(() => doCloudSave(), 30000); return; }
+    setSyncDot('error');
+    _syncTimer = setTimeout(() => doCloudSave(), 30000);
     showToast('⚠️ Erro ao salvar na nuvem. Tentando novamente em 30s.', 'err');
   }
+}
+
+// ── Exportar / importar backup em arquivo ──
+function exportBackup() {
+  const out = {_app: 'control+', _exportedAt: Date.now(), _period: S.period, periods: {}, bills: getBills().map(({imgData, ...b}) => b), cards: getCards()};
+  getAllPeriods().sort().forEach(ym => { out.periods[ym] = loadPeriod(ym); });
+  const blob = new Blob([JSON.stringify(out)], {type: 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'controlplus-backup-' + new Date().toISOString().slice(0,10) + '.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  localStorage.setItem('cp_last_export', String(Date.now()));
+  showToast('💾 Backup exportado', 'ok');
+}
+
+function _applyBackupData(periods, bills, cards) {
+  localSafetyBackup();
+  Object.keys(periods || {}).forEach(ym => {
+    if(/^\d{4}-\d{2}$/.test(ym) && Array.isArray(periods[ym])) _localSavePeriod(ym, periods[ym]);
+  });
+  if(Array.isArray(bills)) {
+    const localBills = getBills();
+    localStorage.setItem('cp_bills', JSON.stringify(bills.map(b => {
+      const l = localBills.find(x => x.id === b.id);
+      return l?.imgData ? {...b, imgData: l.imgData} : b;
+    })));
+  }
+  if(Array.isArray(cards)) localStorage.setItem('cp_cards', JSON.stringify(cards));
+  localStorage.setItem('cp_last_save', String(Date.now()));
+  updatePeriodUI(); renderHome();
+  if(S.currentTab==='dash') renderDash();
+  if(S.currentTab==='ext') renderExtract();
+  if(S.currentTab==='bills') { renderBills(); updateBillsBadge(); }
+  scheduleCloudSave();
+}
+
+function importBackup(input) {
+  const f = input.files && input.files[0];
+  if(!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const d = JSON.parse(r.result);
+      if(!d.periods || typeof d.periods !== 'object') throw new Error('arquivo inválido');
+      _applyBackupData(d.periods, d.bills, d.cards);
+      closeSettings();
+      showToast('✅ Backup importado', 'ok');
+    } catch(e) { showToast('❌ Erro ao importar: ' + e.message, 'err'); }
+    input.value = '';
+  };
+  r.readAsText(f);
+}
+
+// ── Backups diários da nuvem ──
+async function loadCloudBackupsList() {
+  const sel = document.getElementById('cloud-backup-sel');
+  if(!sel) return;
+  if(!fbUser || !fbDb) { sel.innerHTML = '<option value="">Faça login</option>'; return; }
+  try {
+    const snap = await fbDb.collection('users').doc(fbUser.uid).collection('backups').get();
+    const ids = snap.docs.map(d => d.id).sort().reverse();
+    sel.innerHTML = ids.length
+      ? ids.map(id => `<option value="${id}">${id.split('-').reverse().join('/')}</option>`).join('')
+      : '<option value="">Nenhum backup ainda</option>';
+  } catch(e) { sel.innerHTML = '<option value="">Erro ao listar</option>'; }
+}
+
+async function restoreCloudBackup() {
+  const id = document.getElementById('cloud-backup-sel')?.value;
+  if(!id) { showToast('Selecione um backup', 'err'); return; }
+  if(!confirm('Restaurar o backup de ' + id.split('-').reverse().join('/') + '? Seus dados atuais ficam guardados como cópia de segurança neste aparelho.')) return;
+  try {
+    const snap = await fbDb.collection('users').doc(fbUser.uid).collection('backups').doc(id).get();
+    if(!snap.exists) throw new Error('backup não encontrado');
+    const d = snap.data();
+    const periods = {};
+    Object.keys(d).forEach(k => { if(/^\d{4}-\d{2}$/.test(k)) periods[k] = d[k]; });
+    _applyBackupData(periods, d._bills, d._cards);
+    closeSettings();
+    showToast('✅ Backup restaurado', 'ok');
+  } catch(e) { showToast('❌ ' + e.message, 'err'); }
+}
+
+// ── Única forma de apagar tudo: ação explícita do usuário ──
+async function wipeAllData() {
+  const t = prompt('ATENÇÃO: isto apaga TODOS os seus dados (nuvem, backups e este aparelho). Não tem volta.\n\nPara confirmar, digite: EXCLUIR TUDO');
+  if(t !== 'EXCLUIR TUDO') { showToast('Cancelado — nada foi apagado', 'ok'); return; }
+  try {
+    if(fbUser && fbDb) {
+      stopRealtimeSync(); clearTimeout(_syncTimer);
+      const ref = _docMain();
+      await ref.set({_wipe: true, _updatedAt: Date.now(), _bills: [], _cards: []});
+      const bs = await fbDb.collection('users').doc(fbUser.uid).collection('backups').get();
+      for(const d of bs.docs) await d.ref.delete();
+      await ref.set({_wipe: false, _updatedAt: Date.now(), _bills: [], _cards: []});
+    }
+    Object.keys(localStorage).filter(k => k.startsWith('cp_txs_') || ['cp_bills','cp_cards','cp_last_save','cp_safety_backup'].includes(k)).forEach(k => localStorage.removeItem(k));
+    showToast('🗑️ Todos os dados foram apagados', 'ok');
+    setTimeout(() => location.reload(), 900);
+  } catch(e) { showToast('❌ Erro ao apagar: ' + e.message, 'err'); }
 }
 
 // ── START realtime listener ──
@@ -1423,11 +1571,13 @@ function startRealtimeSync() {
     if(!snap.exists) {
       // Primeira vez — sobe dados locais para a nuvem
       _firstSnapshot = false;
+      _cloudLoaded = true;
       doCloudSave();
       return;
     }
     _isSyncing = true;
     try {
+      _cloudLoaded = true;
       const data = snap.data();
       const cloudTs = data._updatedAt || 0;
       const localTs = parseInt(localStorage.getItem('cp_last_save') || '0');
@@ -1437,8 +1587,12 @@ function startRealtimeSync() {
       const localEmpty = !hasLocalData;
       // No primeiro snapshot: aplica nuvem se local estiver vazio OU nuvem for mais recente
       // Snapshots seguintes: aplica só se nuvem for >5s mais recente (outro dispositivo)
-      const shouldApply = !isOwnSave && (localEmpty || cloudTs > localTs + (_firstSnapshot ? 0 : 5000));
+      // Nuvem muito menor que o local = nuvem possivelmente danificada: não aplica, repara a partir do local
+      const _lt = _localTotalTxs(), _ct = _countTxs(data);
+      const cloudLooksDamaged = _lt >= 4 && _ct < _lt * 0.5;
+      const shouldApply = !isOwnSave && !cloudLooksDamaged && (localEmpty || cloudTs > localTs + (_firstSnapshot ? 0 : 5000));
       if(shouldApply) {
+        localSafetyBackup();
         Object.keys(data).forEach(k => {
           if(/^\d{4}-\d{2}$/.test(k) && Array.isArray(data[k])) _localSavePeriod(k, data[k]);
         });
@@ -1461,6 +1615,8 @@ function startRealtimeSync() {
         if(S.currentTab==='bills') { renderBills(); updateBillsBadge(); }
         updateBillsBadge();
         if(!_firstSnapshot) showToast('🔄 Atualizado de outro dispositivo', 'ok');
+      } else if(cloudLooksDamaged && !isOwnSave) {
+        doCloudSave();
       } else if(_firstSnapshot && cloudTs > 0 && localTs > cloudTs) {
         // Local mais recente que a nuvem — sobe imediatamente
         doCloudSave();
@@ -1487,6 +1643,7 @@ function startRealtimeSync() {
 
 function stopRealtimeSync() {
   if(fbListener) { fbListener(); fbListener = null; }
+  _cloudLoaded = false;
 }
 
 async function forceSyncNow() {
@@ -1512,6 +1669,7 @@ async function forceSyncNow() {
 
       if(cloudTs > localTs + 2000 && cloudTs !== _ownSaveTs) {
         // Nuvem é mais recente (outro dispositivo) — aplica localmente
+        localSafetyBackup();
         _isSyncing = true;
         try {
           const data = snap.data();
@@ -1892,6 +2050,7 @@ function saveGeminiKey() {
 
 function openSettings() {
   document.getElementById('settings-ov').classList.remove('hidden');
+  loadCloudBackupsList();
   // Carrega chave Gemini se existir
   const k = localStorage.getItem('cp_gemini_key');
   const inp = document.getElementById('settings-gemini-key');
@@ -4550,7 +4709,7 @@ document.addEventListener('visibilitychange', () => {
 // ══ SERVICE WORKER (com suporte a notificações agendadas) ══
 if('serviceWorker' in navigator){
   const sw = `
-const C = 'cp-v5-41';
+const C = 'cp-v5-42';
 const BILL_DAYS = [5,3,1,0];
 
 self.addEventListener('install', e => {
@@ -4726,7 +4885,7 @@ self.addEventListener('notificationclick', e => {
       .then(r => r.text())
       .then(html => {
         const m = html.match(/cp-v5-(\d+)/);
-        const localM = 'cp-v5-41'.match(/cp-v5-(\d+)/);
+        const localM = 'cp-v5-42'.match(/cp-v5-(\d+)/);
         if(m && localM && parseInt(m[1]) > parseInt(localM[1])) {
           showToast('🔄 Nova versão disponível! Atualizando...', 'ok');
           // Só limpa cache do SW — preserva localStorage (dados locais e sessão Firebase)
@@ -4745,6 +4904,15 @@ self.addEventListener('notificationclick', e => {
   }
   // Verifica ao abrir e depois a cada 10 minutos
   setTimeout(checkRemoteVersion, 4000);
+try { if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch(e) {}
+setTimeout(() => {
+  try {
+    const last = parseInt(localStorage.getItem('cp_last_export') || '0');
+    if(Date.now() - last > 7*86400000 && Object.keys(localStorage).some(k => k.startsWith('cp_txs_'))) {
+      showToast('💾 Dica: exporte um backup em Configurações → Backups.', 'ok');
+    }
+  } catch(e) {}
+}, 15000);
   setInterval(checkRemoteVersion, 10 * 60 * 1000);
 }
 
